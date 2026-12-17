@@ -1,6 +1,15 @@
 // Research index, shown newest first. To add a post: write research/<slug>/index.html, then add an entry here.
 window.POSTS = [
   {
+    slug: 'agave-ip-echo',
+    tag: 'Agave',
+    severity: 'high',
+    title: "$100,000 in bug bounty from one missing limit in Solana's validator",
+    summary: "Agave's IP echo server spawned a task for every TCP connection with no limit. Anyone who could reach a validator's gossip port could make it hold sockets and file descriptors without bound.",
+    date: '2026-12-17',
+    author: 'Shinigami Research',
+  },
+  {
     slug: 'gemini-cli-rce',
     cve: 'CVE-2026-12537',
     severity: 'critical',
