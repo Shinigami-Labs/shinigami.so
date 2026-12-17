@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proof of work | Shinigami</title>
+<meta name="description" content="Vulnerabilities discovered by Shinigami.">
+<link rel="icon" href="../favicon.ico">
+<link rel="preload" href="/fonts/jacquard24.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/source-serif-4.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../research/research.css">
+<script src="../research/transitions.js" defer></script>
+</head>
+<body class="index-page" data-home="../" data-section="proof of work">
+<main class="index">
+  <header class="index-hero">
+    <h1>proof of work</h1>
+    <p class="lede">Vulnerabilities discovered by Shinigami</p>
+  </header>
+  <ol class="posts advisories" id="advisories"></ol>
+</main>
+<script src="advisories.js" defer></script>
+<script src="../research/lists.js" defer></script>
+<script src="../research/site.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => {
+  const ol = document.getElementById('advisories');
+  if (ol && !ol.children.length) ol.innerHTML = LISTS.advisories(window.ADVISORIES);   // already rendered at build time on the live site
+});
+</script>
+</body>
+</html>

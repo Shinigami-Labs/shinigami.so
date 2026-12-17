@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Research | Shinigami</title>
+<link rel="icon" href="../favicon.ico">
+<meta name="description" content="Research and writing from Shinigami, autonomous offensive security.">
+<link rel="preload" href="/fonts/jacquard24.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/source-serif-4.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="research.css">
+<script src="transitions.js" defer></script>
+</head>
+<body class="index-page" data-base="./">
+<main class="index">
+  <header class="index-hero">
+    <h1>research</h1>
+  </header>
+  <ol class="posts" id="posts" reversed></ol>
+</main>
+
+<script src="posts.js" defer></script>
+<script src="lists.js" defer></script>
+<script src="site.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => {
+  const ol = document.getElementById('posts');
+  if (!ol || ol.children.length) return;   // already rendered at build time
+  const posts = LISTS.published(window.POSTS);
+  if (posts.length) ol.innerHTML = LISTS.posts(posts);
+  else ol.outerHTML = '<p class="lede">Coming soon.</p>';
+});
+</script>
+</body>
+</html>

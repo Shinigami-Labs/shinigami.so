@@ -1,0 +1,106 @@
+name: Deploy site
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Assemble site
+        run: |
+          mkdir -p _site
+          cp -r index.html 404.html favicon.ico favicon.svg apple-touch-icon.png og.png fonts VGPU-LICENSE.txt 7f4d8164423f13ebd900f70522035605.txt research proof-of-work _site/
+          touch _site/.nojekyll
+          # drafts stay in the repo but never go live
+          find _site -name DRAFT -printf '%h\n' | xargs -r rm -rf
+
+      - name: Prerender pages, sitemap, RSS
+        # Writes header, footer and lists into the HTML so crawlers and archivers see the content without JavaScript.
+        run: |
+          npm install --silent --no-save --no-package-lock --prefix "$RUNNER_TEMP/hl" highlight.js@11.9.0
+          NODE_PATH="$RUNNER_TEMP/hl/node_modules" node .github/prerender.js _site
+
+      - name: Version local CSS and JS links
+        # Pages lets browsers cache files for 10 minutes; a per-deploy ?v= makes each deploy show at once.
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, os
+          v = os.environ['GITHUB_SHA'][:7]
+          for page in pathlib.Path('_site').rglob('*.html'):
+              s = page.read_text()
+              s = re.sub(r'((?:src|href)="(?!https?:|//|data:)[^"?#]+\.(?:js|css))"', rf'\1?v={v}"', s)
+              page.write_text(s)
+          PY
+
+      - name: Check internal links
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+          root = pathlib.Path('_site')
+          bad = []
+          for page in root.rglob('*.html'):
+              for ref in re.findall(r'(?:href|src)="([^"#?]+)', page.read_text()):
+                  if re.match(r'^(https?:|mailto:|data:|//|\$\{)', ref):
+                      continue
+                  target = (root / ref.lstrip('/')) if ref.startswith('/') else (page.parent / ref).resolve()
+                  if target.is_dir():
+                      target = target / 'index.html'
+                  if not target.exists():
+                      bad.append(f'{page.relative_to(root)} -> {ref}')
+          if bad:
+              print('Broken links:', *bad, sep='\n  ')
+              sys.exit(1)
+          print('All internal links resolve.')
+          PY
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  archive:
+    # Ask the Wayback Machine to capture every page in the sitemap after each deploy. Best effort: never fails the run.
+    needs: deploy
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 15
+    steps:
+      - name: Notify search engines via IndexNow (Bing, Yandex and others)
+        run: |
+          sleep 60   # let the Pages CDN pick up the new deploy
+          urls=$(curl -fsS https://shinigami.so/sitemap.xml | grep -o '<loc>[^<]*' | sed 's/<loc>//' | python3 -c 'import sys,json;print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')
+          curl -s -o /dev/null -w 'IndexNow %{http_code}\n' -X POST https://api.indexnow.org/indexnow \
+            -H 'Content-Type: application/json; charset=utf-8' \
+            -d "{\"host\":\"shinigami.so\",\"key\":\"7f4d8164423f13ebd900f70522035605\",\"keyLocation\":\"https://shinigami.so/7f4d8164423f13ebd900f70522035605.txt\",\"urlList\":$urls}" || true
+
+      - name: Save pages to the Wayback Machine
+        run: |
+          for url in $(curl -fsS https://shinigami.so/sitemap.xml | grep -o '<loc>[^<]*' | sed 's/<loc>//'); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -m 120 -A 'Mozilla/5.0 (compatible; shinigami-archiver)' "https://web.archive.org/save/$url" || true)
+            echo "$code $url"
+            sleep 20
+          done

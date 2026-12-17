@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="preload" href="/fonts/jacquard24.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
+<title>Shinigami</title>
+<meta name="description" content="Shinigami: mysteriously powerful state-of-the-art offensive security.">
+<link rel="icon" href="favicon.ico">
+<meta name="claude:search" content="The Shinigami landing page: dark ink particles on off-white paper. A landing page for Shinigami, an autonomous offensive security project. A WebGL FFT ocean drawn as a field of particles fills the screen, with the name in a pixel blackletter face in the centre, its three i's drawn as blood-spattered pixel swords alternating point up and point down, and two links, research and proof of work, at the top, whose letters scramble and decode on load and on hover; the subtext decodes the same way on load and on hover. Moving the cursor over the water raises ripples through the particles.">
+<style>
+@font-face{font-family:'Jacquard 24';src:url(/fonts/jacquard24.woff2) format('woff2');font-weight:400;font-style:normal;font-display:block}
+@font-face{font-family:'JetBrains Mono';src:url(/fonts/jetbrains-mono.woff2) format('woff2');font-weight:400 500;font-style:normal;font-display:swap}
+
+:root{color-scheme:light}
+*{box-sizing:border-box;margin:0;min-width:0}
+html,body{height:100%;overflow:hidden;background:#f2f1ed;color:#141414}
+#ocean{position:fixed;inset:0;display:block;width:100vw;height:100vh;touch-action:none;opacity:0;transition:opacity 1.2s cubic-bezier(.2,.7,.1,1)}
+#ocean.on{opacity:1}   /* hidden until its first frame is drawn: a new WebGL canvas is black */
+nav{position:fixed;top:0;left:0;right:0;z-index:3;display:flex;justify-content:center;flex-wrap:wrap;gap:clamp(20px,6vw,72px);padding:clamp(16px,3.5vh,32px) 16px;font:500 calc(13px + 2pt)/1 'JetBrains Mono',ui-monospace,monospace;letter-spacing:.01em}
+nav a{position:relative;color:rgba(20,20,20,.62);text-decoration:none;padding:15px 6px;transition:color .35s}
+nav a::after{content:'';position:absolute;left:6px;right:6px;bottom:8px;height:1px;background:currentColor;transform:scaleX(0);transform-origin:left;transition:transform .45s cubic-bezier(.2,.7,.1,1)}
+nav a:hover,nav a:focus-visible{color:#000}
+nav a:hover::after,nav a:focus-visible::after{transform:scaleX(1)}
+nav a:focus-visible{outline:1px solid rgba(0,0,0,.45);outline-offset:2px}
+main{position:fixed;inset:0;z-index:2;display:grid;place-content:center;justify-items:center;text-align:center;padding:16px;pointer-events:none}
+h1{font:400 clamp(76px,17vw,270px)/.86 'Jacquard 24',serif;color:#111;text-shadow:0 0 40px rgba(242,241,237,.9),0 4px 30px rgba(242,241,237,.8);animation:rise 2.2s cubic-bezier(.2,.7,.1,1) both}
+.sw{display:inline-block;width:.2917em;height:.625em;margin:0 .03em;vertical-align:baseline;shape-rendering:crispEdges;overflow:visible;}
+.sw .sd{display:none}
+@media(max-width:640px){.sw .hd{display:none}.sw .sd{display:inline}}
+main p{pointer-events:auto;cursor:default}
+p{margin-top:clamp(12px,2.4vh,26px);font:400 clamp(calc(11px + 2pt),calc(1.25vw + 2pt),calc(15px + 2pt))/1.5 'JetBrains Mono',ui-monospace,monospace;letter-spacing:.01em;color:rgba(20,20,20,.62);text-shadow:0 2px 14px #f2f1ed;animation:rise 2.2s .35s cubic-bezier(.2,.7,.1,1) both}
+.note{display:none;position:fixed;bottom:56px;left:0;right:0;z-index:3;text-align:center;font:400 13px/1.4 'JetBrains Mono',ui-monospace,monospace;color:rgba(20,20,20,.5)}
+.no-gl .note{display:block}
+.contact{position:fixed;left:0;right:0;bottom:0;z-index:3;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:clamp(14px,3vh,28px) clamp(16px,3vw,36px) max(clamp(14px,3vh,28px),calc(env(safe-area-inset-bottom) + 10px));font:400 calc(11px + 2pt)/1 'JetBrains Mono',ui-monospace,monospace;letter-spacing:.01em;pointer-events:none}
+.contact a{pointer-events:auto;color:rgba(20,20,20,.72);text-decoration:none;padding:8px 6px;text-shadow:0 0 10px #f2f1ed,0 0 4px #f2f1ed,0 0 2px #f2f1ed;transition:color .35s}
+.contact .x{justify-self:end}
+.contact a:hover,.contact a:focus-visible{color:#000;text-decoration:underline;text-underline-offset:.3em}
+@keyframes rise{from{opacity:0;filter:blur(14px);transform:translateY(14px)}to{opacity:1;filter:none;transform:none}}
+@media(prefers-reduced-motion:reduce){h1,p{animation:none}}
+/* page transitions: native cross-fade between pages; plain fade where unsupported */
+@view-transition{navigation:auto}
+::view-transition-old(root){animation:.28s cubic-bezier(.4,0,.2,1) both vt-out}
+::view-transition-new(root){animation:.38s cubic-bezier(.4,0,.2,1) .06s both vt-in}
+@keyframes vt-out{to{opacity:0}}
+@keyframes vt-in{from{opacity:0}}
+html.vt-fallback body{animation:vt-in .38s cubic-bezier(.4,0,.2,1) both}
+html.vt-leaving body{opacity:0;transition:opacity .22s cubic-bezier(.4,0,.2,1)}
+@media(prefers-reduced-motion:reduce){@view-transition{navigation:none}html.vt-fallback body{animation:none}}
+.vh{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+</style>
+<script src="research/transitions.js" defer></script>
+</head>
+<body>
+<canvas id="ocean"></canvas>
+<nav>
+  <a href="research/">research</a>
+  <a href="proof-of-work/">proof of work</a>
+  <a href="https://x.com/shinigami_hq" target="_blank" rel="noopener noreferrer">X</a>
+</nav>
+<main>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="sword" viewBox="0 0 7 15" overflow="visible">
+      <path d="M3 0h1v1h-1zM2 1h3v8h-3zM0 9h7v1h-7zM3 10h1v3h-1zM2 13h3v1h-3zM3 14h1v1h-1z" fill="currentColor"/>
+      <path d="M3 2h1v6h-1z" fill="#fff" opacity=".22"/>
+      <path d="M3.5 0h0.5v.5h-0.5zM3 0.5h1v.5h-1zM3 1h1.5v.5h-1.5zM5.5 1h0.5v.5h-0.5zM2.5 1.5h2v.5h-2zM2.5 2h1.5v.5h-1.5zM0.5 2.5h0.5v.5h-0.5zM2 2.5h2v.5h-2zM2 3h3v.5h-3zM2 3.5h1.5v.5h-1.5zM4 3.5h1v.5h-1zM2 4h0.5v.5h-0.5zM4 4h0.5v.5h-0.5zM2 4.5h0.5v.5h-0.5zM4 4.5h0.5v.5h-0.5zM2 5h0.5v.5h-0.5zM4 5h0.5v.5h-0.5zM2 5.5h0.5v.5h-0.5zM2 6h0.5v.5h-0.5zM2 6.5h0.5v.5h-0.5zM2 7h0.5v.5h-0.5zM2 7.5h0.5v.5h-0.5zM1 9h2v.5h-2zM1.5 9.5h0.5v.5h-0.5zM1.5 10h0.5v.5h-0.5zM1.5 10.5h0.5v.5h-0.5z" fill="#c1121f"/>
+      <path d="M4.5 1h0.5v.5h-0.5zM4.5 1.5h0.5v.5h-0.5zM4 2h1v.5h-1zM4 2.5h1v.5h-1zM2.5 4h0.5v.5h-0.5zM3 4.5h0.5v.5h-0.5zM4 6h0.5v.5h-0.5zM2 8.5h0.5v.5h-0.5zM2 9.5h0.5v.5h-0.5zM1 11h1v.5h-1z" fill="#6a040f"/>
+      <path d="M3 0h0.5v.5h-0.5zM6.5 0h0.5v.5h-0.5zM2 1h1v.5h-1zM2 1.5h0.5v.5h-0.5zM2 2h0.5v.5h-0.5zM3 4h0.5v.5h-0.5zM4 5.5h0.5v.5h-0.5zM2 8h0.5v.5h-0.5zM1 10.5h0.5v.5h-0.5z" fill="#ff4a3d"/>
+    </symbol>
+    <symbol id="sword-dn" viewBox="0 0 7 15" overflow="visible">
+      <path d="M3 0h1v1h-1zM2 1h3v1h-3zM3 2h1v3h-1zM0 5h7v1h-7zM2 6h3v8h-3zM3 14h1v1h-1z" fill="currentColor"/>
+      <path d="M3 7h1v6h-1z" fill="#fff" opacity=".22"/>
+      <path d="M2.5 7.5h0.5v.5h-0.5zM2.5 8h0.5v.5h-0.5zM2.5 8.5h0.5v.5h-0.5zM4 8.5h0.5v.5h-0.5zM2.5 9h0.5v.5h-0.5zM4 9h0.5v.5h-0.5zM2.5 9.5h1v.5h-1zM4 9.5h0.5v.5h-0.5zM2.5 10h1v.5h-1zM4 10h1v.5h-1zM2 10.5h1.5v.5h-1.5zM4 10.5h1v.5h-1zM3 11h1.5v.5h-1.5zM2.5 11.5h2v.5h-2zM2.5 12h2v.5h-2zM2 12.5h2v.5h-2zM2.5 13h1.5v.5h-1.5zM2.5 13.5h1.5v.5h-1.5zM3 14h1v.5h-1zM3 14.5h0.5v.5h-0.5zM3 15h1v.5h-1zM2.5 15.5h0.5v.5h-0.5zM3.5 15.5h1v.5h-1zM2.5 16h1.5v.5h-1.5zM3 16.5h0.5v.5h-0.5zM3.5 18h0.5v.5h-0.5zM3 18.5h0.5v.5h-0.5z" fill="#c1121f"/>
+      <path d="M4.5 12h0.5v.5h-0.5zM4 12.5h1v.5h-1zM4 13h1v.5h-1zM4 13.5h0.5v.5h-0.5zM3.5 14.5h0.5v.5h-0.5zM4 16h0.5v.5h-0.5zM3.5 16.5h0.5v.5h-0.5zM3.5 18.5h0.5v.5h-0.5z" fill="#6a040f"/>
+      <path d="M2.5 6.5h0.5v.5h-0.5zM2.5 7h0.5v.5h-0.5zM4 8h0.5v.5h-0.5zM2.5 11h0.5v.5h-0.5zM2 11.5h0.5v.5h-0.5zM2 12h0.5v.5h-0.5zM3 15.5h0.5v.5h-0.5zM3 18h0.5v.5h-0.5z" fill="#ff4a3d"/>
+    </symbol>
+
+    <symbol id="sword-s" viewBox="0 0 7 15" overflow="visible">
+      <path d="M3 0h1v1h-1zM2 1h3v8h-3zM0 9h7v1h-7zM3 10h1v3h-1zM2 13h3v1h-3zM3 14h1v1h-1z" fill="currentColor"/>
+      <path d="M3 2h1v6h-1z" fill="#fff" opacity=".22"/>
+      <path d="M3 0h1v1h-1zM2 1h3v2h-3zM2 3h1v3h-1zM4 3h1v1h-1z" fill="#c1121f"/>
+      <path d="M2 6h1v1h-1zM4 4h1v1h-1z" fill="#6a040f"/>
+      <path d="M2 1h1v1h-1z" fill="#ff4a3d"/>
+    </symbol>
+    <symbol id="sword-dn-s" viewBox="0 0 7 15" overflow="visible">
+      <path d="M3 0h1v1h-1zM2 1h3v1h-3zM3 2h1v3h-1zM0 5h7v1h-7zM2 6h3v8h-3zM3 14h1v1h-1z" fill="currentColor"/>
+      <path d="M3 7h1v6h-1z" fill="#fff" opacity=".22"/>
+      <path d="M2 9h1v3h-1zM2 12h3v2h-3zM3 14h1v1h-1zM4 11h1v1h-1zM3 16h1v1h-1z" fill="#c1121f"/>
+      <path d="M4 13h1v1h-1z" fill="#6a040f"/>
+      <path d="M2 12h1v1h-1z" fill="#ff4a3d"/>
+    </symbol>
+  </svg>
+  <h1><span class="vh">shinigami</span><span aria-hidden="true">sh<svg class="sw"><use class="hd" href="#sword"/><use class="sd" href="#sword-s"/></svg>n<svg class="sw"><use class="hd" href="#sword-dn"/><use class="sd" href="#sword-dn-s"/></svg>gam<svg class="sw"><use class="hd" href="#sword"/><use class="sd" href="#sword-s"/></svg></span></h1>
+  <p>mysteriously powerful state-of-the-art offensive security</p>
+</main>
+<footer class="contact"><span></span><a href="mailto:cyber@shinigami.so">cyber@shinigami.so</a><a class="x" href="https://x.com/shinigami_hq" target="_blank" rel="noopener noreferrer">X</a></footer>
+<div class="note" id="note">this browser can't run the WebGL2 ocean</div>
+<script>
+{ // scramble-decode: top links on load and hover/focus, subtext on load
+  const GLYPHS = 'abcdefghijklmnopqrstuvwxyz<>/\\_-=+*#01';
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const decoder = (el) => {
+    const text = el.textContent;
+    el.setAttribute('aria-label', text);
+    let raf = 0;
+    return (delay, dur) => {
+      if (still) return;
+      cancelAnimationFrame(raf);
+      const start = performance.now() + delay;
+      const at = [...text].map((_, i) => (i / text.length) * 0.75 + Math.random() * 0.25);
+      const tick = (now) => {
+        const t = (now - start) / dur;
+        el.textContent = [...text].map((ch, i) => ch === ' ' || t >= at[i] ? ch : GLYPHS[(Math.random() * GLYPHS.length) | 0]).join('');
+        if (t < 1) raf = requestAnimationFrame(tick); else el.textContent = text;
+      };
+      raf = requestAnimationFrame(tick);
+    };
+  };
+  const fonts = document.fonts ? document.fonts.ready : Promise.resolve();
+  document.querySelectorAll('nav a').forEach((a, n) => {
+    const run = decoder(a);
+    fonts.then(() => run(200 + n * 160, 520));
+    a.addEventListener('pointerenter', () => run(0, 520));
+    a.addEventListener('focus', () => run(0, 520));
+  });
+  const sub = document.querySelector('main p');
+  if (sub) {
+    const run = decoder(sub);
+    run(350, 1100); // starts with its fade-in, so it never shows unscrambled first
+    sub.addEventListener('pointerenter', () => run(0, 800));
+  }
+}
+</script>
+<!--
+  Ocean: WebGL2 port of the vgpu "fft-ocean" example by Vercel Labs
+  https://github.com/vercel-labs/vgpu (apps/docs/examples/fft-ocean)
+  Same simulation passes, constants and camera as the original.
+  Changes for Shinigami: WebGL2 instead of WebGPU, ocean shifted lower on screen,
+  slightly faster waves, cursor ripples.
+
+  The original work is used under the following license:
+
+  MIT License
+
+  Copyright (c) 2025 Vercel, Inc.
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+-->
+<script>
+// The ocean starts after the page has painted, so the wordmark and links never wait on WebGL setup.
+function startOcean() {
+const canvas = document.getElementById('ocean');
+const fail = (msg) => { document.documentElement.classList.add('no-gl'); if (msg) console.error('[ocean]', msg); };
+const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
+if (!gl) return fail('WebGL2 unavailable');
+const hasF32 = !!gl.getExtension('EXT_color_buffer_float');
+const hasF16 = hasF32 || !!gl.getExtension('EXT_color_buffer_half_float');
+if (!hasF16) return fail('no renderable float textures');
+gl.getExtension('EXT_float_blend');
+
+/* ---------- tuning.ts (verbatim values) ---------- */
+const T = {
+  // Shinigami: waves run ~40% faster than the original (timeScale 0.6); heights unchanged.
+  sim: { oceanSize: 200, worldSize: 400, timeScale: 0.85, spectrumTimeScale: 0.5, windSpeed: 12.9, windAngle: 4.83, amplitude: 2.6, choppiness: 1.51, displacementScale: 0.005, foamThreshold: 0 },
+  particles: { pointSize: 0.9, fadeNear: 60, fadeFar: 250, fadePower: 3.2, oceanColor: [0.003035269835488375, 0.003035269835488375, 0.003035269835488375, 0], neonColor: [1, 1, 1, 0], foamColor: [1, 1, 1, 0] },
+  camera: { eye: [0, 30, 90], target: [0, 5, 55], pitchDegrees: -10, fovDegrees: 90, near: 0.1, far: 2000,
+    // Shinigami: lens shift (NDC) that slides the whole ocean down without changing its perspective.
+    lensShift: -0.4 },
+  bloom: { threshold: 0.3, smoothWidth: 0.01, strength: 0.08, radius: 0.46, levels: 5, kernelRadii: [6, 10, 14, 18, 22] },
+};
+const RES = 512, AXIS_STAGES = 9;
+const gaussianCoefficients = (r) => Array.from({ length: 24 }, (_, i) => i < r ? (0.39894 * Math.exp((-0.5 * i * i) / (r / 3) ** 2)) / (r / 3) : 0);
+
+/* ---------- camera.ts ---------- */
+function oceanCamera(w, h) {
+  const { eye, target, pitchDegrees, fovDegrees, near, far } = T.camera;
+  const angle = Math.atan2(eye[1] - target[1], eye[2] - target[2]) - (pitchDegrees * Math.PI) / 180;
+  const c = Math.cos(angle), s = Math.sin(angle), f = 1 / Math.tan((fovDegrees * Math.PI) / 360);
+  const view = new Float32Array(16);
+  view[0] = view[15] = 1; view[5] = view[10] = c; view[6] = s; view[9] = -s;
+  view[13] = -(c * eye[1] - s * eye[2]); view[14] = -(s * eye[1] + c * eye[2]);
+  const projection = new Float32Array(16);
+  projection[0] = f / (w / Math.max(1, h)); projection[5] = f;
+  projection[9] = -T.camera.lensShift; projection[10] = far / (near - far); projection[11] = -1; projection[14] = (far * near) / (near - far);
+  return { view, projection, c, s, f };
+}
+
+/* ---------- shaders (ported from the WGSL sources) ---------- */
+const VS_FULL = `#version 300 es
+void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.-1.,0.,1.);}`;
+const H = `#version 300 es
+precision highp float;precision highp int;precision highp sampler2D;
+const float PI=3.141592653589793;const float G=9.81;
+out vec4 o;
+vec2 cmul(vec2 a,vec2 b){return vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);}
+vec4 wrapLoad(sampler2D t,ivec2 c,int N){vec2 w=mod(vec2(c),float(N));return texelFetch(t,ivec2(w),0);}
+`;
+const FS_NOISE = H + `
+const uint SEED=0x6f636561u;const uint RESOLUTION=512u;
+float mulberryAt(uint callIndex){
+  uint t=SEED+0x6d2b79f5u*(callIndex+1u);
+  t=(t^(t>>15u))*(t|1u);
+  t=t^(t+((t^(t>>7u))*(t|61u)));
+  return float(t^(t>>14u))/4294967296.0;
+}
+vec2 gaussianPair(uint c){
+  float u1=max(mulberryAt(c),1.17549435e-38);float u2=mulberryAt(c+1u);
+  float m=sqrt(-2.0*log(u1));float a=6.283185307179586*u2;
+  return m*vec2(cos(a),sin(a));
+}
+void main(){uvec2 coord=uvec2(gl_FragCoord.xy-vec2(0.5));uint base=(coord.y*RESOLUTION+coord.x)*4u;o=vec4(gaussianPair(base),gaussianPair(base+2u));}`;
+const FS_H0 = H + `
+uniform float resolution,size,windSpeed,windAngle,amplitude;uniform sampler2D u_noise;
+float phillips(vec2 k){
+  float kk=dot(k,k);if(kk<1e-8)return 0.0;
+  vec2 w=vec2(cos(windAngle),sin(windAngle));
+  float L=(windSpeed*windSpeed)/G;
+  float kdotw=dot(normalize(k),w);
+  float ph=amplitude*exp(-1.0/(kk*L*L))/(kk*kk)*(kdotw*kdotw);
+  float l=L*0.001;ph*=exp(-kk*l*l);
+  if(kdotw<0.0)ph*=0.07;
+  return ph;
+}
+void main(){
+  vec2 coord=gl_FragCoord.xy-vec2(0.5);
+  float n=coord.x<resolution*0.5?coord.x:coord.x-resolution;
+  float m=coord.y<resolution*0.5?coord.y:coord.y-resolution;
+  vec2 k=(2.0*PI/size)*vec2(n,m);
+  vec4 rnd=texelFetch(u_noise,ivec2(coord),0);
+  vec2 h0k=(1.0/sqrt(2.0))*vec2(rnd.x,rnd.y)*sqrt(phillips(k));
+  vec2 h0negk=(1.0/sqrt(2.0))*vec2(rnd.z,rnd.w)*sqrt(phillips(-k));
+  o=vec4(h0k,h0negk.x,-h0negk.y);
+}`;
+const FS_SPECTRUM = H + `
+uniform float resolution,size,time,choppiness;uniform sampler2D u_initialSpectrum;
+void main(){
+  vec2 coord=gl_FragCoord.xy-vec2(0.5);
+  float n=coord.x<resolution*0.5?coord.x:coord.x-resolution;
+  float m=coord.y<resolution*0.5?coord.y:coord.y-resolution;
+  vec2 k=(2.0*PI/size)*vec2(n,m);float kLen=length(k);
+  vec4 h0=texelFetch(u_initialSpectrum,ivec2(coord),0);
+  float w=sqrt(G*kLen)*time;
+  vec2 h=cmul(h0.rg,vec2(cos(w),sin(w)))+cmul(h0.ba,vec2(cos(w),-sin(w)));
+  vec2 kn=kLen>0.0?k/kLen:vec2(0.0);
+  vec2 negI_h=vec2(h.y,-h.x);
+  vec2 hx=negI_h*kn.x*choppiness;vec2 hz=negI_h*kn.y*choppiness;
+  o=vec4(vec2(hx.x-h.y,hx.y+h.x),hz);
+}`;
+const FS_IFFT = H + `
+uniform float resolution,subtransformSize,horizontal;uniform sampler2D u_input;
+void main(){
+  int N=int(resolution);bool hor=horizontal>0.5;
+  float index=hor?gl_FragCoord.x-0.5:gl_FragCoord.y-0.5;
+  float evenIndex=floor(index/subtransformSize)*(subtransformSize*0.5)+mod(index,subtransformSize*0.5);
+  ivec2 evenCoord=hor?ivec2(int(evenIndex),int(gl_FragCoord.y-0.5)):ivec2(int(gl_FragCoord.x-0.5),int(evenIndex));
+  ivec2 oddCoord=hor?ivec2(int(evenIndex+resolution*0.5),int(gl_FragCoord.y-0.5)):ivec2(int(gl_FragCoord.x-0.5),int(evenIndex+resolution*0.5));
+  vec4 even=wrapLoad(u_input,evenCoord,N);vec4 odd=wrapLoad(u_input,oddCoord,N);
+  float a=2.0*PI*(index/subtransformSize);vec2 tw=vec2(cos(a),sin(a));
+  o=vec4(even.xy+cmul(tw,odd.xy),even.zw+cmul(tw,odd.zw));
+}`;
+const FS_NORMAL = H + `
+uniform float resolution,worldSize,displacementScale,foamThreshold;uniform sampler2D u_displacement;
+void main(){
+  int N=int(resolution);ivec2 coord=ivec2(gl_FragCoord.xy-vec2(0.5));float dx=worldSize/resolution;
+  vec3 r=wrapLoad(u_displacement,coord+ivec2(1,0),N).xyz*displacementScale;
+  vec3 l=wrapLoad(u_displacement,coord-ivec2(1,0),N).xyz*displacementScale;
+  vec3 t=wrapLoad(u_displacement,coord+ivec2(0,1),N).xyz*displacementScale;
+  vec3 b=wrapLoad(u_displacement,coord-ivec2(0,1),N).xyz*displacementScale;
+  float dhdx=(r.y-l.y)/(2.0*dx);float dhdz=(t.y-b.y)/(2.0*dx);
+  vec3 normal=normalize(vec3(-dhdx,1.0,-dhdz));
+  float dDxdx=(r.x-l.x)/(2.0*dx);float dDzdz=(t.z-b.z)/(2.0*dx);
+  float dDxdz=(t.x-b.x)/(2.0*dx);float dDzdx=(r.z-l.z)/(2.0*dx);
+  float J=(1.0+dDxdx)*(1.0+dDzdz)-dDxdz*dDzdx;
+  o=vec4(normal,1.0-smoothstep(foamThreshold,foamThreshold+0.8,J));
+}`;
+const VS_PARTICLES = `#version 300 es
+precision highp float;precision highp int;precision highp sampler2D;
+uniform mat4 view,projection;uniform vec4 viewport,world,fade;
+uniform vec4 pointer;uniform vec4 trail[8];
+uniform sampler2D u_displacement,u_normalFoam;
+out vec2 vPointCoord;out float vFoam;out vec3 vNormal;out vec3 vViewDir;out float vHeight;out float vFade;out float vNear;
+vec2 quadCorner(int v){
+  int ci=v%6;ci=ci==3?2:ci==4?1:ci==5?3:ci;
+  return ci==0?vec2(-1,-1):ci==1?vec2(1,-1):ci==2?vec2(-1,1):vec2(1,1);
+}
+float rippleAt(vec2 p,vec4 t,float now){
+  float age=now-t.z;
+  if(t.w<=0.0||age<0.0||age>3.5)return 0.0;
+  float d=distance(p,t.xy),front=age*14.0,x=(d-front)/5.0;
+  float env=exp(-x*x)*exp(-age*1.1)*smoothstep(0.0,0.15,age);
+  return t.w*1.6*env*sin((d-front)*0.95);
+}
+void main(){
+  int resolution=max(1,int(viewport.w));
+  int i=gl_InstanceID%resolution;int j=gl_InstanceID/resolution;
+  vec2 particleRef=vec2(float(i),float(j))/float(resolution);
+  vec3 disp=texelFetch(u_displacement,ivec2(i,j),0).xyz*world.y;
+  vec4 nf=texelFetch(u_normalFoam,ivec2(i,j),0);
+  float halfWorld=world.x*0.5;
+  vec3 base=vec3(particleRef.x*world.x-halfWorld,0.0,particleRef.y*world.x-halfWorld);
+  vec3 pos=base+disp;
+  float hover=0.0;
+  for(int k=0;k<8;k++)hover+=rippleAt(base.xz,trail[k],pointer.w);
+  float pd=distance(base.xz,pointer.xy);
+  hover+=pointer.z*1.4*exp(-pd*pd/60.0);
+  pos.y+=hover;
+  vec4 mv=view*vec4(pos,1.0);
+  float dist=-mv.z;
+  float f=1.0-smoothstep(fade.x,fade.y,dist);
+  vec4 projected=projection*mv;
+  vec2 ndc=projected.xy/projected.w;
+  vec2 corner=quadCorner(gl_VertexID);
+  float pointSizePx=2.0*world.z*viewport.z;
+  vec2 clipOffset=corner*(pointSizePx/viewport.xy)*projected.w;
+  gl_Position=vec4(ndc*projected.w+clipOffset,projected.z,projected.w);
+  vPointCoord=corner*0.5+vec2(0.5);vFoam=nf.w;vNormal=nf.xyz;vViewDir=-mv.xyz;
+  vHeight=disp.y+hover;vFade=pow(clamp(f,0.0,1.0),fade.z);
+  vNear=1.0-smoothstep(20.0,140.0,dist);
+}`;
+const FS_PARTICLES = `#version 300 es
+precision highp float;
+uniform vec4 oceanColor,neonColor,foamColor;
+in vec2 vPointCoord;in float vFoam;in vec3 vNormal;in vec3 vViewDir;in float vHeight;in float vFade;in float vNear;
+out vec4 o;
+void main(){
+  vec2 cc=vPointCoord-vec2(0.5);if(dot(cc,cc)>0.25)discard;
+  vec3 n=normalize(vNormal);vec3 v=normalize(vViewDir);
+  float fresnel=pow(1.0-clamp(dot(n,v),0.0,1.0),5.0);
+  float foam=clamp(vFoam,0.0,1.0);float crest=smoothstep(-0.5,1.5,vHeight);
+  vec3 color=oceanColor.rgb*0.5;
+  color+=neonColor.rgb*crest*0.5;
+  color+=neonColor.rgb*fresnel*0.15;
+  color=mix(color,foamColor.rgb,foam);
+  float alpha=(0.02+crest*0.06+fresnel*0.04)*(1.6+1.6*vNear);
+  alpha=mix(alpha,1.0,foam);
+  color*=vFade;alpha*=vFade;
+  o=vec4(color,clamp(alpha,0.0,1.0));
+}`;
+const FS_BRIGHT = H + `
+uniform float luminosityThreshold,smoothWidth;uniform vec2 outSize;uniform sampler2D tDiffuse;
+void main(){
+  vec2 uv=gl_FragCoord.xy/outSize;vec4 texel=texture(tDiffuse,uv);
+  float v=dot(texel.xyz,vec3(0.299,0.587,0.114));
+  float alpha=smoothstep(luminosityThreshold,luminosityThreshold+smoothWidth,v);
+  o=mix(vec4(0.0),texel,alpha);
+}`;
+const FS_BLUR = H + `
+uniform vec2 direction,invSize;uniform float coef[24];uniform sampler2D colorTexture;
+void main(){
+  vec2 uv=gl_FragCoord.xy*invSize;
+  float weightSum=coef[0];
+  vec3 diffuseSum=texture(colorTexture,uv).rgb*weightSum;
+  for(int i=1;i<22;i++){
+    float w=coef[i];vec2 off=direction*invSize*float(i);
+    diffuseSum+=(texture(colorTexture,uv+off).rgb+texture(colorTexture,uv-off).rgb)*w;
+  }
+  o=vec4(diffuseSum,1.0);
+}`;
+const FS_COMPOSITE = H + `
+uniform float bloomStrength,bloomRadius;uniform float factors[5];uniform vec2 outSize;
+uniform sampler2D blur1,blur2,blur3,blur4,blur5;
+float lerpF(float f){return mix(f,1.2-f,bloomRadius);}
+void main(){
+  vec2 uv=gl_FragCoord.xy/outSize;
+  vec3 bloom=3.0*bloomStrength*(lerpF(factors[0])*texture(blur1,uv).rgb+lerpF(factors[1])*texture(blur2,uv).rgb+
+    lerpF(factors[2])*texture(blur3,uv).rgb+lerpF(factors[3])*texture(blur4,uv).rgb+lerpF(factors[4])*texture(blur5,uv).rgb);
+  o=vec4(bloom,max(bloom.r,max(bloom.g,bloom.b)));
+}`;
+const FS_PRESENT = H + `
+uniform vec2 outSize;uniform sampler2D sceneHDR,bloomTexture;
+void main(){
+  vec2 uv=gl_FragCoord.xy/outSize;
+  vec3 c=texture(sceneHDR,uv).rgb+texture(bloomTexture,uv).rgb;
+  vec3 lt=c*12.92;vec3 gt=1.055*pow(max(c,vec3(0.0)),vec3(0.41666))-vec3(0.055);
+  vec3 s=clamp(mix(gt,lt,vec3(lessThanEqual(c,vec3(0.0031308)))),0.0,1.0);
+  o=vec4(mix(vec3(0.949,0.945,0.929),vec3(0.06,0.06,0.07),s),1.0);
+}`;
+
+/* ---------- GL helpers ---------- */
+// Compile and link without asking for the result, so browsers with KHR_parallel_shader_compile build the
+// programs off the main thread; finish() reads the status once they report ready.
+const parallel = gl.getExtension('KHR_parallel_shader_compile');
+function begin(vs, fs) {
+  const p = gl.createProgram(), sh = [];
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    gl.attachShader(p, s); sh.push([s, src]);
+  }
+  gl.linkProgram(p);
+  return { p, sh };
+}
+function finish({ p, sh }) {
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    for (const [s, src] of sh) if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) + '\n' + src);
+    throw new Error(gl.getProgramInfoLog(p));
+  }
+  const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const name = gl.getActiveUniform(p, i).name.replace(/\[0\]$/, ''); u[name] = gl.getUniformLocation(p, gl.getActiveUniform(p, i).name); }
+  return { p, u };
+}
+const SIM_FMT = hasF32 ? gl.RGBA32F : gl.RGBA16F;
+function target(w, h, fmt, linear) {
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, fmt, w, h);
+  const f = linear ? gl.LINEAR : gl.NEAREST;
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const fb = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('framebuffer incomplete');
+  return { tex, fb, w, h, destroy() { gl.deleteTexture(tex); gl.deleteFramebuffer(fb); } };
+}
+const vao = gl.createVertexArray();
+function pass(out, prog, setup, draw) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, out ? out.fb : null);
+  gl.viewport(0, 0, out ? out.w : canvas.width, out ? out.h : canvas.height);
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.useProgram(prog.p);
+  let unit = 0;
+  setup((name, tex) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, tex.tex); gl.uniform1i(prog.u[name], unit++); }, prog.u);
+  gl.bindVertexArray(vao);
+  draw ? draw() : gl.drawArrays(gl.TRIANGLES, 0, 3);
+  for (let i = 0; i < unit; i++) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, null); }
+}
+
+const pending = {
+  noise: begin(VS_FULL, FS_NOISE), h0: begin(VS_FULL, FS_H0), spectrum: begin(VS_FULL, FS_SPECTRUM),
+  ifft: begin(VS_FULL, FS_IFFT), normal: begin(VS_FULL, FS_NORMAL), particles: begin(VS_PARTICLES, FS_PARTICLES),
+  bright: begin(VS_FULL, FS_BRIGHT), blur: begin(VS_FULL, FS_BLUR), composite: begin(VS_FULL, FS_COMPOSITE), present: begin(VS_FULL, FS_PRESENT),
+};
+const compiled = () => !parallel || Object.values(pending).every((b) => gl.getProgramParameter(b.p, parallel.COMPLETION_STATUS_KHR));
+let P;
+function go() {
+try { P = Object.fromEntries(Object.entries(pending).map(([k, b]) => [k, finish(b)])); } catch (e) { return fail(e.message); }
+
+/* ---------- simulation targets (size-independent) ---------- */
+const sim = {};
+for (const k of ['noise', 'h0', 'spectrum', 'ping', 'pong', 'normalFoam']) sim[k] = target(RES, RES, SIM_FMT, false);
+const stages = Array.from({ length: AXIS_STAGES * 2 }, (_, index) => {
+  const output = index % 2 ? 'pong' : 'ping';
+  return { horizontal: index < AXIS_STAGES, sub: 2 ** ((index % AXIS_STAGES) + 1), input: index === 0 ? 'spectrum' : output === 'ping' ? 'pong' : 'ping', output };
+});
+const displacement = sim[stages[stages.length - 1].output];
+
+pass(sim.noise, P.noise, () => {});
+pass(sim.h0, P.h0, (bind, u) => {
+  gl.uniform1f(u.resolution, RES); gl.uniform1f(u.size, T.sim.oceanSize); gl.uniform1f(u.windSpeed, T.sim.windSpeed);
+  gl.uniform1f(u.windAngle, T.sim.windAngle); gl.uniform1f(u.amplitude, T.sim.amplitude); bind('u_noise', sim.noise);
+});
+
+/* ---------- screen-size targets ---------- */
+let scr = null;
+function bloomSizes(w, h) {
+  let bw = Math.max(1, Math.round(w / 2)), bh = Math.max(1, Math.round(h / 2));
+  return Array.from({ length: T.bloom.levels }, () => { const l = [bw, bh]; bw = Math.max(1, Math.round(bw / 2)); bh = Math.max(1, Math.round(bh / 2)); return l; });
+}
+function resize() {
+  const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), matchMedia('(pointer: coarse)').matches ? 1.25 : 1.6);   // phones: fewer pixels, same look
+  const w = Math.max(1, Math.floor(canvas.clientWidth * dpr)), h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+  if (scr && scr.w === w && scr.h === h) return;
+  canvas.width = w; canvas.height = h;
+  if (scr) [scr.scene, scr.bright, scr.composite, ...scr.levels.flatMap(l => [l.h, l.v])].forEach(t => t.destroy());
+  const sizes = bloomSizes(w, h);
+  scr = {
+    w, h, scene: target(w, h, gl.RGBA16F, true), bright: target(...sizes[0], gl.RGBA16F, true), composite: target(...sizes[0], gl.RGBA16F, true),
+    levels: sizes.map((s, i) => ({ h: target(...s, gl.RGBA16F, true), v: target(...s, gl.RGBA16F, true), coef: new Float32Array(gaussianCoefficients(T.bloom.kernelRadii[i])) })),
+    cam: oceanCamera(w, h),
+  };
+}
+
+/* ---------- hover: cursor → water plane with the same camera ---------- */
+const pointer = { x: 0, z: 0, on: 0, tx: 0, tz: 0, ton: 0 };
+const trail = new Float32Array(32); for (let i = 0; i < 8; i++) trail[i * 4 + 2] = -100;
+let slot = 0, last = { x: 1e9, z: 1e9, t: 0 };
+const nowS = () => performance.now() / 1000;
+function hit(px, py) {
+  const r = canvas.getBoundingClientRect();
+  const nx = ((px - r.left) / r.width) * 2 - 1, ny = 1 - ((py - r.top) / r.height) * 2;
+  const { c, s, f } = oceanCamera(r.width, r.height), eye = T.camera.eye;
+  const dx = (nx * (r.width / Math.max(1, r.height))) / f, dy = (ny - T.camera.lensShift) / f, dz = -1;
+  const wx = dx, wy = c * dy + s * dz, wz = -s * dy + c * dz;
+  if (wy > -1e-3) return null;
+  const t = -eye[1] / wy, x = eye[0] + wx * t, z = eye[2] + wz * t, half = T.sim.worldSize / 2;
+  return Math.abs(x) < half && Math.abs(z) < half ? [x, z] : null;
+}
+function spawn(x, z, strength) { const t = nowS(); trail.set([x, z, t, strength], slot * 4); slot = (slot + 1) % 8; last = { x, z, t }; }
+function move(e) {
+  const h = hit(e.clientX, e.clientY);
+  pointer.ton = h ? 1 : 0; if (!h) return;
+  pointer.tx = h[0]; pointer.tz = h[1];
+  if (nowS() - last.t > 0.09 && Math.hypot(h[0] - last.x, h[1] - last.z) > 4) spawn(h[0], h[1], 1);
+}
+addEventListener('pointermove', move, { passive: true });
+addEventListener('pointerdown', (e) => { move(e); if (pointer.ton) spawn(pointer.tx, pointer.tz, 1.8); });
+document.documentElement.addEventListener('pointerleave', () => { pointer.ton = 0; });
+
+/* ---------- frame ---------- */
+const start = performance.now();
+let prev = start;
+function frame(nowMs) {
+  try {
+    resize();
+    const dt = Math.min((nowMs - prev) / 1000, 0.1); prev = nowMs;
+    const k = 1 - Math.exp(-dt * 10);
+    if (pointer.ton) { pointer.x += (pointer.tx - pointer.x) * k; pointer.z += (pointer.tz - pointer.z) * k; }
+    pointer.on += (pointer.ton - pointer.on) * (1 - Math.exp(-dt * 4));
+    const time = (nowMs - start) / 1000 * T.sim.timeScale * T.sim.spectrumTimeScale;
+
+    pass(sim.spectrum, P.spectrum, (bind, u) => {
+      gl.uniform1f(u.resolution, RES); gl.uniform1f(u.size, T.sim.oceanSize); gl.uniform1f(u.time, time);
+      gl.uniform1f(u.choppiness, T.sim.choppiness); bind('u_initialSpectrum', sim.h0);
+    });
+    for (const st of stages) pass(sim[st.output], P.ifft, (bind, u) => {
+      gl.uniform1f(u.resolution, RES); gl.uniform1f(u.subtransformSize, st.sub); gl.uniform1f(u.horizontal, st.horizontal ? 1 : 0); bind('u_input', sim[st.input]);
+    });
+    pass(sim.normalFoam, P.normal, (bind, u) => {
+      gl.uniform1f(u.resolution, RES); gl.uniform1f(u.worldSize, T.sim.worldSize); gl.uniform1f(u.displacementScale, T.sim.displacementScale);
+      gl.uniform1f(u.foamThreshold, T.sim.foamThreshold); bind('u_displacement', displacement);
+    });
+    pass(scr.scene, P.particles, (bind, u) => {
+      gl.uniformMatrix4fv(u.view, false, scr.cam.view); gl.uniformMatrix4fv(u.projection, false, scr.cam.projection);
+      gl.uniform4f(u.viewport, scr.w, scr.h, 1, RES);
+      gl.uniform4f(u.world, T.sim.worldSize, T.sim.displacementScale, T.particles.pointSize, 0);
+      gl.uniform4f(u.fade, T.particles.fadeNear, T.particles.fadeFar, T.particles.fadePower, 0);
+      gl.uniform4fv(u.oceanColor, T.particles.oceanColor); gl.uniform4fv(u.neonColor, T.particles.neonColor); gl.uniform4fv(u.foamColor, T.particles.foamColor);
+      gl.uniform4f(u.pointer, pointer.x, pointer.z, pointer.on, nowS()); gl.uniform4fv(u.trail, trail);
+      bind('u_displacement', displacement); bind('u_normalFoam', sim.normalFoam);
+    }, () => {
+      gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, RES * RES);
+      gl.disable(gl.BLEND);
+    });
+    pass(scr.bright, P.bright, (bind, u) => {
+      gl.uniform1f(u.luminosityThreshold, T.bloom.threshold); gl.uniform1f(u.smoothWidth, T.bloom.smoothWidth);
+      gl.uniform2f(u.outSize, scr.bright.w, scr.bright.h); bind('tDiffuse', scr.scene);
+    });
+    let input = scr.bright;
+    for (const l of scr.levels) {
+      for (const [out, src, dir] of [[l.h, input, [1, 0]], [l.v, l.h, [0, 1]]]) pass(out, P.blur, (bind, u) => {
+        gl.uniform2f(u.direction, dir[0], dir[1]); gl.uniform2f(u.invSize, 1 / out.w, 1 / out.h); gl.uniform1fv(u.coef, l.coef); bind('colorTexture', src);
+      });
+      input = l.v;
+    }
+    pass(scr.composite, P.composite, (bind, u) => {
+      gl.uniform1f(u.bloomStrength, T.bloom.strength); gl.uniform1f(u.bloomRadius, T.bloom.radius);
+      gl.uniform1fv(u.factors, [1, 0.8, 0.6, 0.4, 0.2]); gl.uniform2f(u.outSize, scr.composite.w, scr.composite.h);
+      scr.levels.forEach((l, i) => bind('blur' + (i + 1), l.v));
+    });
+    pass(null, P.present, (bind, u) => { gl.uniform2f(u.outSize, scr.w, scr.h); bind('sceneHDR', scr.scene); bind('bloomTexture', scr.composite); });
+    if (!canvas.classList.contains('on')) requestAnimationFrame(() => canvas.classList.add('on'));
+  } catch (e) { return fail(e.message); }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+}
+(function wait() { if (compiled()) go(); else setTimeout(wait, 16); })();
+}
+addEventListener('load', () => (window.requestIdleCallback ? requestIdleCallback(startOcean, { timeout: 600 }) : setTimeout(startOcean, 60)), { once: true });
+</script>
+</body>
+</html>

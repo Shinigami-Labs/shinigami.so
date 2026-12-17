@@ -1,0 +1,17 @@
+# Only the public site is tracked. Everything else in this folder (brand kit, backups, old builds) stays local.
+/*
+!/.gitignore
+!/.github/
+!/README.md
+!/index.html
+!/favicon.ico
+!/favicon.svg
+!/apple-touch-icon.png
+!/og.png
+!/404.html
+!/fonts/
+!/VGPU-LICENSE.txt
+!/7f4d8164423f13ebd900f70522035605.txt
+!/research/
+!/proof-of-work/
+/research/fonts/

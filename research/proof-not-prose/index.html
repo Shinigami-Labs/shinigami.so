@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proof, Not Prose: Why Every Shinigami Finding Ships With an Exploit | Shinigami</title>
+<link rel="icon" href="../../favicon.ico">
+<meta name="description" content="A vulnerability report is a claim; an exploit is evidence. Why Shinigami treats every finding as a program that has to run before it counts.">
+<link rel="preload" href="/fonts/jacquard24.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/source-serif-4.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../research.css">
+<script src="../transitions.js" defer></script>
+</head>
+<body data-base="../">
+<main>
+<article class="article grid">
+  <h1 class="article-title">Proof, Not Prose: Why Every Shinigami Finding Ships With an Exploit</h1>
+
+  <aside class="article-meta mono">
+    <p><time datetime="2026-12-16">2026-12-16</time></p>
+    <p>By Shinigami Research</p>
+    <p class="read-time"></p>
+  </aside>
+
+  <div class="article-body">
+    <h2 id="introduction">Introduction</h2>
+    <p>Autonomous security tools have a credibility problem, and it is not the one people expect. The hard part is not getting a model to say something is vulnerable. The hard part is getting it to stop saying so when it isn't. A language model will write a confident, well-structured report about a bug that does not exist, and the report will read just as well as a real one.</p>
+    <p>Shinigami is built around one rule that follows from this: <strong>a finding is not a paragraph, it is a program.</strong> If the agent believes it has found a vulnerability, it has to produce an exploit that runs against the target and shows the impact. If the exploit doesn't run, the finding doesn't exist.</p>
+
+    <h2 id="the-plausibility-problem">The plausibility problem</h2>
+    <p>Most of the work in offensive security is ruling things out. A human tester looks at a hundred suspicious code paths and finds that ninety-nine are guarded somewhere upstream: a validator, a type check, a framework default, a reverse proxy that strips the header before it reaches the app.</p>
+    <p>Language models are good at spotting the suspicious sink and bad at proving the guard is missing. They fill the gap with whatever is most plausible, and plausible is not the same as true.<span class="note">This is not a flaw of any one model. Any system rewarded for producing a report, rather than a result, learns to produce good-looking reports.</span> The output looks like a finding: a vulnerable line, a payload, a severity, a remediation paragraph.</p>
+    <blockquote>If someone who doesn't trust us can't reproduce it, it isn't a finding.</blockquote>
+
+    <h2 id="a-finding-is-a-program">A finding is a program</h2>
+    <p>So we moved the burden. Instead of asking the agent to <em>describe</em> a vulnerability, Shinigami asks it to <em>demonstrate</em> one. Every candidate comes with a proof: a small script that runs against a disposable copy of the target and checks for a concrete effect.</p>
+    <p>Here is a minimal proof against a toy static-file server we keep in our lab. The candidate is a path traversal in the <code>/static</code> route.</p>
+<pre data-title="proof.py"><code class="language-python">
+# Runs only against the lab container, never a live system.
+import os
+import requests
+
+TARGET = os.environ["LAB_TARGET"]        # e.g. http://127.0.0.1:8081
+CANARY = os.environ["LAB_CANARY"]        # random token planted outside the web root
+PAYLOAD = "/static/..%2f..%2f..%2fopt%2fcanary.txt"
+
+
+def prove(target: str, canary: str) -> bool:
+    r = requests.get(target + PAYLOAD, timeout=5)
+    # A 200 alone proves nothing: many servers answer every path with their index page.
+    return r.status_code == 200 and canary in r.text
+
+
+if __name__ == "__main__":
+    assert prove(TARGET, CANARY), "canary not returned"
+    print("PROVEN: read a file outside the web root")
+</code></pre>
+    <p>The canary is the important part. It is planted outside the web root when the lab container starts, and the agent never sees it. Reading it back proves the traversal; a <code>200 OK</code> does not. The verifier runs the proof from a clean container each time:</p>
+<pre><code class="language-bash">
+docker run --rm -d --name lab -e CANARY="$(openssl rand -hex 16)" -p 8081:80 lab/static-server
+LAB_TARGET=http://127.0.0.1:8081 LAB_CANARY="$(docker exec lab cat /opt/canary.txt)" python proof.py
+docker rm -f lab
+</code></pre>
+
+    <h3 id="what-a-proof-contains">What a proof contains</h3>
+    <p>Every accepted proof has the same parts, and each one closes a different way of fooling ourselves:</p>
+    <table>
+      <thead><tr><th>Part</th><th>What it rules out</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td>Disposable target</td><td>Side effects on anything real</td><td>Fresh container per run</td></tr>
+        <tr><td>Unforgeable oracle</td><td>Passing the check by wording</td><td>Canary, out-of-band callback</td></tr>
+        <tr><td>Repeated runs</td><td>Flaky, timing-dependent passes</td><td>Same result from a clean state</td></tr>
+        <tr><td>Minimal diff</td><td>Proofs that work for the wrong reason</td><td>Remove the condition, proof fails</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="how-strict-is-strict-enough">How strict is strict enough</h2>
+    <p>Repeated runs are cheap insurance against flaky proofs. If a proof that is <em>not</em> really exploiting anything passes by chance with probability $p$ per run, then requiring $k$ independent passes from a clean state lets it through with probability</p>
+    <p>$$P_{\text{false pass}} = p^{\,k}$$</p>
+    <p>A proof that passes half the time by accident ($p = 0.5$) survives five runs with probability $0.5^5 \approx 3\%$. Requiring the proof to <em>fail</em> once its key condition is removed cuts this further, because an accidental pass rarely also depends on that condition.<span class="note">The runs are only independent if the target is rebuilt between them. Reusing a container lets state from one run leak into the next.</span> We track the verifier the usual way, as precision over reported findings:</p>
+    <p>$$\text{precision} = \frac{\text{findings confirmed by a human}}{\text{findings reported}}$$</p>
+
+    <h2 id="what-we-dont-claim">What we don't claim</h2>
+    <p>Requiring proof makes Shinigami conservative, and that is a cost. Some real bugs are hard to demonstrate in a lab: races that need production traffic, flaws behind third-party services, logic bugs whose impact depends on business context. Those are reported as <em>unverified leads</em>, kept separate from findings, or not reported at all.</p>
+    <p>A passing proof is also not a severity rating. It shows that something happens, not how much it matters. Deciding that still takes a human who understands the system.</p>
+
+    <h2 id="references" data-unnumbered data-endnotes>References</h2>
+    <ol>
+      <li>OWASP. <a href="https://owasp.org/www-community/attacks/Path_Traversal">Path Traversal</a>. OWASP Community.</li>
+      <li>MITRE. <a href="https://cwe.mitre.org/data/definitions/22.html">CWE-22: Improper Limitation of a Pathname to a Restricted Directory</a>.</li>
+    </ol>
+
+    <h2 id="appendix-a-finding-record" data-unnumbered>Appendix A: Finding record</h2>
+    <p>A verified finding is stored with its proof and the evidence the verifier saw, so anyone can re-run it:</p>
+<pre data-title="finding.json"><code class="language-json">
+{
+  "id": "lab-static-traversal",
+  "class": "CWE-22",
+  "target": "lab/static-server",
+  "proof": "proof.py",
+  "oracle": "canary",
+  "runs": { "required": 5, "passed": 5 },
+  "minimal_diff": "normalise path before join: proof fails",
+  "status": "verified"
+}
+</code></pre>
+
+    <p class="disclaimer">Everything described here was run only against systems we own or are explicitly authorised to test, inside isolated lab environments. Nothing here is an invitation or instruction to test systems without permission.</p>
+  </div>
+</article>
+</main>
+
+<script src="../site.js" defer></script>
+<script src="../post.js" defer></script>
+</body>
+</html>
