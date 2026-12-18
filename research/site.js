@@ -8,6 +8,7 @@
   const home = d.home || (d.base || './') + '../';
   const research = d.base || home + 'research/';
   const pow = home + 'proof-of-work/';
+  const about = home + 'about/';
   const section = d.section || 'research';
   const sectionHref = d.sectionHref || (d.section ? './' : research);
 
@@ -23,10 +24,10 @@
 
   /* ---------- header: wordmark / research on the left, site links on the right ---------- */
   const header = `<header class="header"><div class="crumb"><a href="${home}">${wordmark}</a><span class="sep">/</span><a class="wm-word" href="${sectionHref}">${section}</a></div>
-    <nav class="site-nav mono" aria-label="Site"><a href="${research}">research</a><a href="${pow}">proof of work</a><a href="https://x.com/shinigami_hq" target="_blank" rel="noopener noreferrer">X</a></nav></header>`;
+    <nav class="site-nav mono" aria-label="Site"><a href="${about}">about</a><a href="${research}">research</a><a href="${pow}">proof of work</a><a href="https://x.com/shinigami_hq" target="_blank" rel="noopener noreferrer">X</a></nav></header>`;
 
   /* ---------- footer ---------- */
-  const footer = `<footer class="footer mono"><span>©${year} shinigami</span><a href="mailto:cyber@shinigami.so" class="mail">cyber@shinigami.so</a><span><a href="${home}">home</a><a href="${research}">research</a><a href="${pow}">proof of work</a><a href="https://x.com/shinigami_hq" target="_blank" rel="noopener noreferrer">X</a></span></footer>`;
+  const footer = `<footer class="footer mono"><span>©${year} shinigami</span><a href="mailto:cyber@shinigami.so" class="mail">cyber@shinigami.so</a><span><a href="${home}">home</a><a href="${about}">about</a><a href="${research}">research</a><a href="${pow}">proof of work</a><a href="https://x.com/shinigami_hq" target="_blank" rel="noopener noreferrer">X</a></span></footer>`;
   return { header, footer };
   };
 

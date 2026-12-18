@@ -237,6 +237,10 @@ write('llms.txt', `# Shinigami
 
 Contact: cyber@shinigami.so · X: https://x.com/shinigami_hq
 
+## About
+
+- [About Shinigami](${SITE}/about/): security research as a craft. Deterministic findings, high taste, no slop. Audits and engagements are open to a very exclusive set of firms that care deeply about security.
+
 ## Research
 
 ${posts.map((p) => `- [${p.title}](${SITE}/research/${p.slug}/index.md): ${p.summary || ''}`).join('\n') || '- Coming soon.'}
@@ -257,7 +261,7 @@ ${[...advisories].sort((a, b) => b.date.localeCompare(a.date)).map((a) => `- [${
 
 // sitemap
 const urls = [
-  [`${SITE}/`, today], [`${SITE}/research/`, posts[0] ? posts[0].date : today], [`${SITE}/proof-of-work/`, today],
+  [`${SITE}/`, today], [`${SITE}/about/`, today], [`${SITE}/research/`, posts[0] ? posts[0].date : today], [`${SITE}/proof-of-work/`, today],
   ...posts.map((p) => [`${SITE}/research/${p.slug}/`, p.date]),
 ];
 write('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>

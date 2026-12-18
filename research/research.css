@@ -211,3 +211,6 @@ html.vt-leaving body{opacity:0;transition:opacity .22s cubic-bezier(.4,0,.2,1)}
 .advisories li:target{background:rgba(193,18,31,.05)}
 .advisories li{scroll-margin-top:24px}
 .sidenote a,.endnotes a{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.2em}
+
+/* ---------- about ---------- */
+.about .article-body{margin-top:clamp(40px,5vw,60px)}

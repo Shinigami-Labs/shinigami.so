@@ -23,7 +23,7 @@ jobs:
       - name: Assemble site
         run: |
           mkdir -p _site
-          cp -r index.html 404.html favicon.ico favicon.svg apple-touch-icon.png og.png fonts VGPU-LICENSE.txt 7f4d8164423f13ebd900f70522035605.txt research proof-of-work _site/
+          cp -r index.html 404.html favicon.ico favicon.svg apple-touch-icon.png og.png fonts VGPU-LICENSE.txt 7f4d8164423f13ebd900f70522035605.txt about research proof-of-work _site/
           touch _site/.nojekyll
           # drafts stay in the repo but never go live
           find _site -name DRAFT -printf '%h\n' | xargs -r rm -rf
