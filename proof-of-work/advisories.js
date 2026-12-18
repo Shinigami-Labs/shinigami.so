@@ -3,6 +3,12 @@
 //   cve and severity are optional; date can be YYYY-MM when only the month is known
 window.ADVISORIES = [
   {
+    title: 'Panurus ttx: a payer could run views as the victim node',
+    summary: 'The payment acknowledgement signed the exact bytes the payer sent, and one byte string could be both a valid payment and a remote view command, so a payer that could reach the view API could run any view as the node. Fixed in 0.30.0.',
+    project: 'LFDT-Panurus/panurus', severity: 'high', date: '2026-12-17',
+    url: 'https://github.com/LFDT-Panurus/panurus/security/advisories/GHSA-fp75-wf9h-gh57',
+  },
+  {
     title: 'Hono TrieRouter prototype pollution via the __proto__ method',
     summary: 'A request with __proto__ as its HTTP method made the router write to Object.prototype, so later requests in the same process failed until a restart.',
     project: 'hono', severity: 'medium', date: '2026-11-26',
