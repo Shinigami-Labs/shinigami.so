@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>$8,500 in bug bounty for voting on a block that doesn't exist | Shinigami</title>
+<link rel="icon" href="../../favicon.ico">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Before Alpenglow, an Agave validator with any stake could gossip signed votes for one future slot, each with a different bank hash. Every receiving validator kept each hash in two unbounded maps until its root passed that slot.">
+<link rel="preload" href="/fonts/jacquard24.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/source-serif-4.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../research.css">
+<script src="../transitions.js" defer></script>
+</head>
+<body data-base="../">
+<main>
+<article class="article grid">
+  <h1 class="article-title">$8,500 in bug bounty for voting on a block that doesn't exist</h1>
+
+  <aside class="article-meta mono">
+    <p><time datetime="2026-12-18">2026-12-18</time></p>
+    <p class="read-time"></p>
+  </aside>
+
+  <div class="article-body">
+    <p>Before <a href="https://www.anza.xyz/blog/alpenglow-a-new-consensus-for-solana">Alpenglow</a>, <a href="https://solana.com">Solana</a> validators gossiped their <a href="https://docs.anza.xyz/implemented-proposals/tower-bft">TowerBFT</a> votes to each other. In <a href="https://github.com/anza-xyz/agave">Agave</a>, a validator whose vote account had any stake at all could sign many votes for the same future slot, each naming a different bank hash. Every validator that received them stored each hash in two maps and kept it until its root passed that slot. Nothing limited how many hashes one voter could claim for one slot.</p>
+    <p>None of the hashes had to name a real block. The attacker chooses a slot almost two epochs ahead, about four days, and the memory stays allocated for that long. Sustained, the stream can exhaust a validator's memory and force a restart.</p>
+    <p>The report was awarded an $8,500 bug bounty (the value of the SOL in dollar terms at the time the bounty was granted). The gossip vote path no longer exists: it was retired after Solana moved to <a href="https://www.anza.xyz/blog/alpenglow-a-new-consensus-for-solana">Alpenglow</a>, as described under <a href="#status">Status</a>.</p>
+    <p>Shinigami discovered this vulnerability. Shinigami is a purpose-built, high-performance harness for finding vulnerabilities. It does not hand a repository to one model and wait. It runs a self-coordinated swarm: agents are created as the work requires them, split the code between them, write their own prompts for the next step, and pass leads to one another to confirm or discard. It applies state-of-the-art techniques to reach frontier-level performance using open-weight models.</p>
+
+    <h2>Background</h2>
+    <p>Under <a href="https://docs.anza.xyz/implemented-proposals/tower-bft">TowerBFT</a>, a validator votes for a bank: a slot and the hash of the state that slot's block produced. Two different hashes for the same slot mean two different blocks. Votes land on chain as transactions, but validators also push them over <a href="https://docs.anza.xyz/validator/gossip">gossip</a> so that others see them sooner. Agave uses those gossip votes for two things:</p>
+    <ul>
+      <li><strong><a href="https://docs.anza.xyz/proposals/optimistic-confirmation-and-slashing">Optimistic confirmation</a>.</strong> When votes for the same slot and hash add up to more than two thirds of the stake, the slot is optimistically confirmed. Agave keeps a stake tally per slot and hash to detect this.</li>
+      <li><strong>Fork choice.</strong> <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/replay_stage.rs#L2695-L2712">ReplayStage</a> uses the latest vote of each validator. A vote for a bank it has not frozen yet, perhaps because it has not received the block, is kept until the bank appears.<span class="note">A bank is frozen once its block has been fully replayed and its hash computed. Only then can a vote's hash be compared with it.</span></li>
+    </ul>
+    <p>A gossip vote is signed at two levels. The outer gossip value is signed by the node that publishes it. The vote transaction inside is signed by the vote account's <a href="https://docs.anza.xyz/operations/guides/vote-accounts">authorized voter</a>, and by a fee payer.</p>
+
+    <h2>Root cause</h2>
+    <p>Several steps on the path check the vote. None of them limits how many different hashes one voter can claim for one slot.</p>
+    <figure class="figure fig-anim">
+      <svg class="fig-d" viewBox="0 0 760 340" role="img" aria-labelledby="g1t" font-family="'JetBrains Mono', ui-monospace, monospace">
+      <title id="g1t">Path of a vote with a new hash from gossip to ReplayStage</title>
+      <rect x="0" y="0" width="760" height="340" fill="#f2f1ed"/>
+      <circle r="4" fill="#c1121f" opacity="0"><animateMotion id="g1m" data-delay="3.6" dur="5s" begin="indefinite" repeatCount="indefinite" path="M140 88 H620 V238 H140"/><set attributeName="opacity" to="1" begin="g1m.begin"/></circle>
+      <line class="draw" pathLength="1" x1="240" y1="88" x2="276" y2="88" stroke="#141414" stroke-width="1" style="--d:0.35s"/>
+      <path class="s" d="M278 88 L271 84 L271 92z" fill="#141414" style="--d:0.65s"/>
+      <line class="draw" pathLength="1" x1="480" y1="88" x2="516" y2="88" stroke="#141414" stroke-width="1" style="--d:0.90s"/>
+      <path class="s" d="M518 88 L511 84 L511 92z" fill="#141414" style="--d:1.20s"/>
+      <line class="draw" pathLength="1" x1="620" y1="136" x2="620" y2="186" stroke="#141414" style="--d:1.45s"/>
+      <path class="s" d="M620 188 L616 181 L624 181z" fill="#141414" style="--d:1.75s"/>
+      <line class="draw" pathLength="1" x1="520" y1="238" x2="484" y2="238" stroke="#141414" stroke-width="1" style="--d:2.00s"/>
+      <path class="s" d="M482 238 L489 234 L489 242z" fill="#141414" style="--d:2.30s"/>
+      <line class="draw" pathLength="1" x1="280" y1="238" x2="244" y2="238" stroke="#c1121f" stroke-width="1.5" style="--d:2.55s"/>
+      <path class="s" d="M242 238 L249 234 L249 242z" fill="#c1121f" style="--d:2.85s"/>
+      <g class="s" style="--d:0.00s"><rect x="40" y="40" width="200" height="96" fill="#f2f1ed" stroke="#141414"/><text x="56" y="62" font-size="11" fill="#141414" fill-opacity=".5">01</text><text x="56" y="90" font-size="14" fill="#141414">one staked voter</text><text x="56" y="114" font-size="12" fill="#141414" fill-opacity=".62">slot S, new hash each</text></g>
+      <g class="s" style="--d:0.55s"><rect x="280" y="40" width="200" height="96" fill="#f2f1ed" stroke="#141414"/><text x="296" y="62" font-size="11" fill="#141414" fill-opacity=".5">02</text><text x="296" y="90" font-size="14" fill="#141414">gossip</text><text x="296" y="114" font-size="12" fill="#141414" fill-opacity=".62">any sender, 32 labels</text></g>
+      <g class="s" style="--d:1.10s"><rect x="520" y="40" width="200" height="96" fill="#f2f1ed" stroke="#141414"/><text x="536" y="62" font-size="11" fill="#141414" fill-opacity=".5">03</text><text x="536" y="90" font-size="14" fill="#141414">vote listener</text><text x="536" y="114" font-size="12" fill="#141414" fill-opacity=".62">authorized voter ✓</text></g>
+      <g class="s" style="--d:1.65s"><rect x="520" y="190" width="200" height="96" fill="#f2f1ed" stroke="#141414"/><text x="536" y="212" font-size="11" fill="#141414" fill-opacity=".5">04</text><text x="536" y="240" font-size="14" fill="#141414">map 1</text><text x="536" y="264" font-size="12" fill="#141414" fill-opacity=".62">tracker per (S, hash)</text></g>
+      <g class="s" style="--d:2.20s"><rect x="280" y="190" width="200" height="96" fill="#f2f1ed" stroke="#141414"/><text x="296" y="212" font-size="11" fill="#141414" fill-opacity=".5">05</text><text x="296" y="240" font-size="14" fill="#141414">unbounded channel</text><text x="296" y="264" font-size="12" fill="#141414" fill-opacity=".62">(voter, S, hash)</text></g>
+      <g class="s" style="--d:2.75s"><rect class="ring" x="40" y="190" width="200" height="96" fill="none" stroke="#c1121f" stroke-width="1.5"/><rect x="40" y="190" width="200" height="96" fill="#c1121f"/><text x="56" y="212" font-size="11" fill="#f2f1ed" fill-opacity=".75">06</text><text x="56" y="240" font-size="14" fill="#f2f1ed">map 2, ReplayStage</text><text x="56" y="264" font-size="12" fill="#f2f1ed" fill-opacity=".85">held until root > S</text></g>
+      <text class="s" style="--d:3.1s" x="40" y="318" font-size="12" fill="#c1121f">one new entry in each map per hash</text>
+      </svg>
+      <svg class="fig-m" viewBox="0 0 360 560" role="img" aria-labelledby="g1mt" font-family="'JetBrains Mono', ui-monospace, monospace">
+      <title id="g1mt">Path of a vote with a new hash from gossip to ReplayStage</title>
+      <rect x="0" y="0" width="360" height="560" fill="#f2f1ed"/>
+      <circle r="4" fill="#c1121f" opacity="0"><animateMotion data-delay="3.6" dur="4s" begin="indefinite" repeatCount="indefinite" path="M180 52 V492"/><set attributeName="opacity" to="1" begin="indefinite" data-delay="3.6"/></circle>
+      <g class="s" style="--d:0.00s"><rect x="40" y="20" width="280" height="64" fill="#f2f1ed" stroke="#141414"/><text x="56" y="42" font-size="11" fill="#141414" fill-opacity=".5">01</text><text x="92" y="42" font-size="15" fill="#141414">one staked voter</text><text x="92" y="66" font-size="12" fill="#141414" fill-opacity=".62">slot S, new hash each</text></g>
+      <line class="draw" pathLength="1" x1="180" y1="85" x2="180" y2="105" stroke="#141414" style="--d:0.35s"/>
+      <path class="s" d="M180 107 L176 100 L184 100z" fill="#141414" style="--d:0.65s"/>
+      <g class="s" style="--d:0.55s"><rect x="40" y="108" width="280" height="64" fill="#f2f1ed" stroke="#141414"/><text x="56" y="130" font-size="11" fill="#141414" fill-opacity=".5">02</text><text x="92" y="130" font-size="15" fill="#141414">gossip</text><text x="92" y="154" font-size="12" fill="#141414" fill-opacity=".62">any sender, 32 labels</text></g>
+      <line class="draw" pathLength="1" x1="180" y1="173" x2="180" y2="193" stroke="#141414" style="--d:0.90s"/>
+      <path class="s" d="M180 195 L176 188 L184 188z" fill="#141414" style="--d:1.20s"/>
+      <g class="s" style="--d:1.10s"><rect x="40" y="196" width="280" height="64" fill="#f2f1ed" stroke="#141414"/><text x="56" y="218" font-size="11" fill="#141414" fill-opacity=".5">03</text><text x="92" y="218" font-size="15" fill="#141414">vote listener</text><text x="92" y="242" font-size="12" fill="#141414" fill-opacity=".62">authorized voter ✓</text></g>
+      <line class="draw" pathLength="1" x1="180" y1="261" x2="180" y2="281" stroke="#141414" style="--d:1.45s"/>
+      <path class="s" d="M180 283 L176 276 L184 276z" fill="#141414" style="--d:1.75s"/>
+      <g class="s" style="--d:1.65s"><rect x="40" y="284" width="280" height="64" fill="#f2f1ed" stroke="#141414"/><text x="56" y="306" font-size="11" fill="#141414" fill-opacity=".5">04</text><text x="92" y="306" font-size="15" fill="#141414">map 1</text><text x="92" y="330" font-size="12" fill="#141414" fill-opacity=".62">tracker per (S, hash)</text></g>
+      <line class="draw" pathLength="1" x1="180" y1="349" x2="180" y2="369" stroke="#141414" style="--d:2.00s"/>
+      <path class="s" d="M180 371 L176 364 L184 364z" fill="#141414" style="--d:2.30s"/>
+      <g class="s" style="--d:2.20s"><rect x="40" y="372" width="280" height="64" fill="#f2f1ed" stroke="#141414"/><text x="56" y="394" font-size="11" fill="#141414" fill-opacity=".5">05</text><text x="92" y="394" font-size="15" fill="#141414">unbounded channel</text><text x="92" y="418" font-size="12" fill="#141414" fill-opacity=".62">(voter, S, hash)</text></g>
+      <line class="draw" pathLength="1" x1="180" y1="437" x2="180" y2="457" stroke="#c1121f" style="--d:2.55s"/>
+      <path class="s" d="M180 459 L176 452 L184 452z" fill="#c1121f" style="--d:2.85s"/>
+      <g class="s" style="--d:2.75s"><rect class="ring" x="40" y="460" width="280" height="64" fill="none" stroke="#c1121f" stroke-width="1.5"/><rect x="40" y="460" width="280" height="64" fill="#c1121f"/><text x="56" y="482" font-size="11" fill="#f2f1ed" fill-opacity=".75">06</text><text x="92" y="482" font-size="15" fill="#f2f1ed">map 2, ReplayStage</text><text x="92" y="506" font-size="12" fill="#f2f1ed" fill-opacity=".85">held until root > S</text></g>
+      <text class="s" style="--d:3.1s" x="40" y="552" font-size="12" fill="#c1121f">one new entry in each map per hash</text>
+      </svg>
+      <figcaption>Figure 1: Each new hash from the same voter adds one entry to each map, and both maps keep it until the root passes the slot.</figcaption>
+    </figure>
+
+    <h3>1. Gossip accepts votes from any node</h3>
+    <p>The gossip filter stores and forwards vote values without checking that the publishing node has stake. Only pull responses require it:</p>
+<pre data-title="crds_filter.rs" data-href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/gossip/src/crds_filter.rs#L64-L68"><code class="language-rust">
+CrdsData::Vote(_, _) if is_full_alpenglow_epoch =&gt; false,
+CrdsData::Vote(_, _) =&gt; match direction {
+    Ingress | EgressPush =&gt; true,
+    EgressPullResponse =&gt; retain_if_staked(),
+},
+</code></pre>
+    <p>Each node may publish <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/gossip/src/crds_data.rs#L114-L122">32 vote values</a> at once, one per label. Labels are replaceable: a value with a newer wallclock replaces the previous one under the same label.<span class="note">Agave itself uses 12 labels (<a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/gossip/src/crds_data.rs#L31-L32"><code>MAX_VOTES</code></a>). The sanitizer still accepts 32 for compatibility with older nodes.</span></p>
+
+    <h3>2. The vote listener checks who signed</h3>
+    <p>After signature verification, the <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/cluster_info_vote_listener.rs">vote listener</a> <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/cluster_info_vote_listener.rs#L556-L583">keeps a vote</a> if the vote account's authorized voter for that epoch signed it.</p>
+    <p>This is the right check for who may vote. It says nothing about what else the same voter has already said about the same slot.</p>
+
+    <h3>3. Every new hash is a new vote</h3>
+    <p>The optimistic confirmation tally is a <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/cluster_info_vote_listener.rs#L80-L88">map from hash to tracker</a>, per slot. Each vote is recorded under its own hash:</p>
+<pre data-title="cluster_info_vote_listener.rs, track_optimistic_confirmation_vote" data-href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/cluster_info_vote_listener.rs#L965-L980"><code class="language-rust">
+fn track_optimistic_confirmation_vote(
+    vote_tracker: &amp;VoteTracker,
+    slot: Slot,
+    hash: Hash,
+    pubkey: Pubkey,
+    stake: u64,
+    total_epoch_stake: u64,
+) -&gt; (Vec&lt;bool&gt;, bool) {
+    let slot_tracker = vote_tracker.get_or_insert_slot_tracker(slot);
+    // Insert vote and check for optimistic confirmation
+    let mut w_slot_tracker = slot_tracker.write().unwrap();
+
+    w_slot_tracker
+        .get_or_insert_optimistic_votes_tracker(hash)
+        .add_vote_pubkey(pubkey, stake, total_epoch_stake, &amp;THRESHOLDS_TO_CHECK)
+}
+</code></pre>
+    <p>A vote is new if its voter is <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/consensus/vote_stake_tracker.rs#L14-L38">not yet in the tracker</a> for that hash. A new hash gets a new, empty tracker, so every vote with a new hash is new. A new gossip vote from a voter with any stake is then <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/cluster_info_vote_listener.rs#L716-L746">sent on to ReplayStage</a>.</p>
+        <figure class="figure fig-anim">
+      <svg class="fig-d" viewBox="0 0 760 346" role="img" aria-labelledby="g2t" font-family="'JetBrains Mono', ui-monospace, monospace">
+      <title id="g2t">Votes for one slot with different hashes each create a map entry</title>
+      <rect x="0" y="0" width="760" height="346" fill="#f2f1ed"/>
+      <g class="s" style="--d:0s"><text x="40" y="40" font-size="13" fill="#141414">votes from one voter for slot S</text></g>
+      <g class="s" style="--d:0s"><text x="400" y="40" font-size="13" fill="#141414">optimistic_votes_tracker[S]</text></g>
+      <g class="s" style="--d:0.30s"><text x="40" y="81" font-size="12" fill="#141414">vote(S, 7f3a…)</text></g><line class="draw" pathLength="1" x1="200" y1="77" x2="388" y2="77" stroke="#141414" stroke-opacity=".35" style="--d:0.30s"/><g class="s" style="--d:0.50s"><rect x="400" y="66" width="320" height="22" fill="#f2f1ed" stroke="#141414"/><text x="410" y="81" font-size="12" fill="#141414">7f3a… → tracker</text></g>
+      <g class="s" style="--d:0.58s"><text x="40" y="111" font-size="12" fill="#141414">vote(S, c091…)</text></g><line class="draw" pathLength="1" x1="200" y1="107" x2="388" y2="107" stroke="#141414" stroke-opacity=".35" style="--d:0.58s"/><g class="s" style="--d:0.78s"><rect x="400" y="96" width="320" height="22" fill="#f2f1ed" stroke="#141414"/><text x="410" y="111" font-size="12" fill="#141414">c091… → tracker</text></g>
+      <g class="s" style="--d:0.86s"><text x="40" y="141" font-size="12" fill="#141414">vote(S, 2be4…)</text></g><line class="draw" pathLength="1" x1="200" y1="137" x2="388" y2="137" stroke="#141414" stroke-opacity=".35" style="--d:0.86s"/><g class="s" style="--d:1.06s"><rect x="400" y="126" width="320" height="22" fill="#f2f1ed" stroke="#141414"/><text x="410" y="141" font-size="12" fill="#141414">2be4… → tracker</text></g>
+      <g class="s" style="--d:1.14s"><text x="40" y="171" font-size="12" fill="#141414">vote(S, 9d17…)</text></g><line class="draw" pathLength="1" x1="200" y1="167" x2="388" y2="167" stroke="#141414" stroke-opacity=".35" style="--d:1.14s"/><g class="s" style="--d:1.34s"><rect x="400" y="156" width="320" height="22" fill="#f2f1ed" stroke="#141414"/><text x="410" y="171" font-size="12" fill="#141414">9d17… → tracker</text></g>
+      <g class="s" style="--d:1.42s"><text x="40" y="201" font-size="12" fill="#141414" fill-opacity=".45">vote(S, c091…)</text></g><g class="s" style="--d:1.57s"><text x="400" y="201" font-size="12" fill="#141414" fill-opacity=".45">exact repeat: ignored</text></g>
+      <g class="s" style="--d:1.70s"><text x="40" y="231" font-size="12" fill="#141414">vote(S, 41ac…)</text></g><line class="draw" pathLength="1" x1="200" y1="227" x2="388" y2="227" stroke="#141414" stroke-opacity=".35" style="--d:1.70s"/><g class="s" style="--d:1.90s"><rect x="400" y="216" width="320" height="22" fill="#f2f1ed" stroke="#141414"/><text x="410" y="231" font-size="12" fill="#141414">41ac… → tracker</text></g>
+      <g class="s" style="--d:1.98s"><text x="40" y="261" font-size="12" fill="#141414">vote(S, b8f2…)</text></g><line class="draw" pathLength="1" x1="200" y1="257" x2="388" y2="257" stroke="#141414" stroke-opacity=".35" style="--d:1.98s"/><g class="s" style="--d:2.18s"><rect x="400" y="246" width="320" height="22" fill="#f2f1ed" stroke="#141414"/><text x="410" y="261" font-size="12" fill="#141414">b8f2… → tracker</text></g>
+      <g class="s" style="--d:2.26s"><text x="40" y="291" font-size="12" fill="#141414">vote(S, 0c6d…)</text></g><line class="draw" pathLength="1" x1="200" y1="287" x2="388" y2="287" stroke="#141414" stroke-opacity=".35" style="--d:2.26s"/><g class="s" style="--d:2.46s"><rect x="400" y="276" width="320" height="22" fill="#c1121f" stroke="#c1121f"/><text x="410" y="291" font-size="12" fill="#f2f1ed">0c6d… → tracker</text></g>
+      <g class="s" style="--d:2.74s"><text x="400" y="324" font-size="12" fill="#c1121f">+1 entry per new hash, no cap</text></g>
+      </svg>
+      <svg class="fig-m" viewBox="0 0 360 352" role="img" aria-labelledby="g2mt" font-family="'JetBrains Mono', ui-monospace, monospace">
+      <title id="g2mt">Votes for one slot with different hashes each create a map entry</title>
+      <rect x="0" y="0" width="360" height="352" fill="#f2f1ed"/>
+      <g class="s" style="--d:0s"><text x="40" y="36" font-size="13" fill="#141414">optimistic_votes_tracker[S]</text></g>
+      <g class="s" style="--d:0.30s"><rect x="40" y="56" width="280" height="24" fill="#f2f1ed" stroke="#141414"/><text x="52" y="72" font-size="12" fill="#141414">vote(S, 7f3a…) → tracker</text></g>
+      <g class="s" style="--d:0.58s"><rect x="40" y="88" width="280" height="24" fill="#f2f1ed" stroke="#141414"/><text x="52" y="104" font-size="12" fill="#141414">vote(S, c091…) → tracker</text></g>
+      <g class="s" style="--d:0.86s"><rect x="40" y="120" width="280" height="24" fill="#f2f1ed" stroke="#141414"/><text x="52" y="136" font-size="12" fill="#141414">vote(S, 2be4…) → tracker</text></g>
+      <g class="s" style="--d:1.14s"><rect x="40" y="152" width="280" height="24" fill="#f2f1ed" stroke="#141414"/><text x="52" y="168" font-size="12" fill="#141414">vote(S, 9d17…) → tracker</text></g>
+      <g class="s" style="--d:1.42s"><text x="40" y="200" font-size="12" fill="#141414" fill-opacity=".45">vote(S, c091…): repeat, ignored</text></g>
+      <g class="s" style="--d:1.70s"><rect x="40" y="216" width="280" height="24" fill="#f2f1ed" stroke="#141414"/><text x="52" y="232" font-size="12" fill="#141414">vote(S, 41ac…) → tracker</text></g>
+      <g class="s" style="--d:1.98s"><rect x="40" y="248" width="280" height="24" fill="#f2f1ed" stroke="#141414"/><text x="52" y="264" font-size="12" fill="#141414">vote(S, b8f2…) → tracker</text></g>
+      <g class="s" style="--d:2.26s"><rect x="40" y="280" width="280" height="24" fill="#c1121f" stroke="#c1121f"/><text x="52" y="296" font-size="12" fill="#f2f1ed">vote(S, 0c6d…) → tracker</text></g>
+      <g class="s" style="--d:2.7s"><text x="40" y="330" font-size="12" fill="#c1121f">+1 entry per new hash, no cap</text></g>
+      </svg>
+      <figcaption>Figure 2: An exact repeat is ignored. A new hash for the same slot is a new entry.</figcaption>
+    </figure>
+
+    <h3>4. The channel to ReplayStage has no bound</h3>
+<pre data-title="validator.rs" data-href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/validator.rs#L1587"><code class="language-rust">
+let (gossip_verified_vote_hash_sender, gossip_verified_vote_hash_receiver) = unbounded();
+</code></pre>
+
+    <h3>5. ReplayStage stores the hash again</h3>
+    <p>For each message, <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/replay_stage.rs#L2695-L2712">ReplayStage</a> checks whether fork choice already holds a block with that slot and hash. None of the attacker's hashes names a real block, so it records each one in <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/unfrozen_gossip_verified_vote_hashes.rs#L9-L12">its own map</a>, in case a matching bank appears later:</p>
+<pre data-title="unfrozen_gossip_verified_vote_hashes.rs, add_vote" data-href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/unfrozen_gossip_verified_vote_hashes.rs#L40-L47"><code class="language-rust">
+// Thus we want to record this vote for later, in case a slot with this `vote_slot` + hash gets
+// frozen later
+self.votes_per_slot
+    .entry(vote_slot)
+    .or_default()
+    .entry(hash)
+    .or_default()
+    .push(pubkey);
+</code></pre>
+
+    <h3>6. Both maps are cleaned only by root</h3>
+<pre data-title="cluster_info_vote_listener.rs, purge_stale_state" data-href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/cluster_info_vote_listener.rs#L138-L145"><code class="language-rust">
+fn purge_stale_state(&amp;self, root_bank: &amp;Bank) {
+    // Purge any outdated slot data
+    let new_root = root_bank.slot();
+    self.slot_vote_trackers
+        .write()
+        .unwrap()
+        .retain(|slot, _| *slot &gt;= new_root);
+}
+</code></pre>
+    <p>ReplayStage's map is pruned the same way, in <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/unfrozen_gossip_verified_vote_hashes.rs#L52-L55"><code>set_root</code></a>. Both keep every slot at or above the root. A slot far enough ahead keeps everything stored under it for as long as it takes the root to get there.</p>
+
+    <h2>Attack</h2>
+    <p>The attacker needs:</p>
+    <ul>
+      <li>The authorized voter key of one vote account with positive delegated stake in the epoch stakes the victim uses for the chosen slot.</li>
+      <li>One or more gossip identities that publish a contact record with the cluster's shred version and answer <a href="https://docs.anza.xyz/validator/gossip">gossip</a>'s ping check. These identities need no stake: the filter above keeps vote values on ingress and push whatever the publisher's stake.</li>
+    </ul>
+    <p>The stake required is small. With the upgraded stake program the minimum delegation is 1 SOL, plus the rent-exempt balances of the accounts. On the <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/runtime/src/stake_utils.rs#L19-L27">legacy path</a> it is one lamport.</p>
+    <p>That is far below the stake needed to influence any consensus threshold, and none is needed. The steps:</p>
+    <ol>
+      <li>Choose a slot ahead of the victim's root, in an epoch for which the root bank already has epoch stakes. The root bank holds stakes for the next epoch, so the last slot of the next epoch is the furthest choice.</li>
+      <li>Build <a href="https://docs.rs/solana-vote-program/latest/solana_vote_program/vote_state/struct.TowerSync.html">TowerSync</a> vote transactions for that slot, all signed by the same authorized voter, each with a fresh random bank hash.</li>
+      <li>Wrap each in a gossip vote value signed by the attacker's gossip identity. Cycle through the 32 labels with increasing wallclocks. More gossip identities add throughput.</li>
+      <li>Each value passes the gossip signature check and the authorized-voter check. Each new hash adds an entry to both maps and a message to the channel.</li>
+      <li>Repeat. Gossip push forwards the values, so they reach validators the attacker never contacts directly.</li>
+    </ol>
+    <figure class="figure fig-anim">
+      <svg class="fig-d" viewBox="0 0 760 210" role="img" aria-labelledby="g3t" font-family="'JetBrains Mono', ui-monospace, monospace">
+      <title id="g3t">State is held until the root passes the chosen slot</title>
+      <rect x="0" y="0" width="760" height="210" fill="#f2f1ed"/>
+      <line class="draw" pathLength="1" x1="60" y1="90" x2="700" y2="90" stroke="#141414" stroke-opacity=".35" style="--d:.1s"/>
+      <g class="s" style="--d:.2s"><line x1="60.0" y1="82" x2="60.0" y2="98" stroke="#141414"/><text x="68.0" y="76" font-size="12" fill="#141414" fill-opacity=".5">epoch E</text></g>
+      <g class="s" style="--d:.2s"><line x1="380.0" y1="82" x2="380.0" y2="98" stroke="#141414"/><text x="388.0" y="76" font-size="12" fill="#141414" fill-opacity=".5">epoch E+1</text></g>
+      <g class="s" style="--d:.2s"><line x1="700" y1="82" x2="700" y2="98" stroke="#141414"/></g>
+      <g class="s" style="--d:.5s"><circle cx="156.0" cy="90" r="5" fill="#141414"/><text x="156.0" y="118" font-size="12" fill="#141414" text-anchor="middle">root now</text></g>
+      <g class="s" style="--d:.9s"><circle class="ring" cx="694" cy="90" r="6" fill="none" stroke="#c1121f" stroke-width="1.5"/><circle cx="694" cy="90" r="6" fill="#c1121f"/><text x="694" y="118" font-size="12" fill="#c1121f" text-anchor="end">slot S</text></g>
+      <line class="draw" pathLength="1" x1="156.0" y1="140" x2="694" y2="140" stroke="#c1121f" stroke-width="6" style="--d:1.3s"/>
+      <g class="s" style="--d:1.8s"><text x="156.0" y="166" font-size="12" fill="#c1121f">both maps hold every hash</text><text x="156.0" y="184" font-size="12" fill="#141414" fill-opacity=".62">up to ~2 epochs, about 4 days</text></g>
+      <circle r="4" fill="#141414" opacity="0" cy="0"><animateMotion data-delay="2.2" dur="6s" begin="indefinite" repeatCount="indefinite" path="M156.0 90 H694"/><set attributeName="opacity" to="1" begin="indefinite" data-delay="2.2"/></circle>
+      </svg>
+      <svg class="fig-m" viewBox="0 0 360 210" role="img" aria-labelledby="g3mt" font-family="'JetBrains Mono', ui-monospace, monospace">
+      <title id="g3mt">State is held until the root passes the chosen slot</title>
+      <rect x="0" y="0" width="360" height="210" fill="#f2f1ed"/>
+      <line class="draw" pathLength="1" x1="30" y1="90" x2="330" y2="90" stroke="#141414" stroke-opacity=".35" style="--d:.1s"/>
+      <g class="s" style="--d:.2s"><line x1="30.0" y1="82" x2="30.0" y2="98" stroke="#141414"/><text x="38.0" y="76" font-size="12" fill="#141414" fill-opacity=".5">epoch E</text></g>
+      <g class="s" style="--d:.2s"><line x1="180.0" y1="82" x2="180.0" y2="98" stroke="#141414"/><text x="188.0" y="76" font-size="12" fill="#141414" fill-opacity=".5">epoch E+1</text></g>
+      <g class="s" style="--d:.2s"><line x1="330" y1="82" x2="330" y2="98" stroke="#141414"/></g>
+      <g class="s" style="--d:.5s"><circle cx="75.0" cy="90" r="5" fill="#141414"/><text x="75.0" y="118" font-size="12" fill="#141414" text-anchor="middle">root now</text></g>
+      <g class="s" style="--d:.9s"><circle class="ring" cx="324" cy="90" r="6" fill="none" stroke="#c1121f" stroke-width="1.5"/><circle cx="324" cy="90" r="6" fill="#c1121f"/><text x="324" y="118" font-size="12" fill="#c1121f" text-anchor="end">slot S</text></g>
+      <line class="draw" pathLength="1" x1="75.0" y1="140" x2="324" y2="140" stroke="#c1121f" stroke-width="6" style="--d:1.3s"/>
+      <g class="s" style="--d:1.8s"><text x="75.0" y="166" font-size="12" fill="#c1121f">both maps hold every hash</text><text x="75.0" y="184" font-size="12" fill="#141414" fill-opacity=".62">up to ~2 epochs, about 4 days</text></g>
+      <circle r="4" fill="#141414" opacity="0" cy="0"><animateMotion data-delay="2.2" dur="6s" begin="indefinite" repeatCount="indefinite" path="M75.0 90 H324"/><set attributeName="opacity" to="1" begin="indefinite" data-delay="2.2"/></circle>
+      </svg>
+      <figcaption>Figure 3: State for slot S is freed only when the root passes S.</figcaption>
+    </figure>
+    <p>A default epoch is <a href="https://docs.rs/solana-clock/latest/solana_clock/constant.DEFAULT_SLOTS_PER_EPOCH.html">432,000 slots</a>, about two days at the <a href="https://docs.rs/solana-clock/latest/solana_clock/constant.DEFAULT_MS_PER_SLOT.html">400 ms</a> target slot time. A slot at the end of the next epoch can stay ahead of the root for almost two epochs, about four days. Everything stored under it stays in memory for that long.</p>
+
+    <h2>Proof of concept</h2>
+    <p>The report's tests ran locally against Agave at commit <a href="https://github.com/anza-xyz/agave/tree/a748bd4d075b27fb209bce5c7c9d0d3f5609a334"><code>a748bd4</code></a> on July 11, 2026, and contacted no network. In outline:</p>
+    <ol>
+      <li><strong>State.</strong> A test in the <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/cluster_info_vote_listener.rs">vote listener</a> builds 4,096 <a href="https://docs.rs/solana-vote-program/latest/solana_vote_program/vote_state/struct.TowerSync.html">TowerSync</a> vote transactions for one future slot, all signed by one staked authorized voter, each with a random bank hash. They pass through the production signature and authorized-voter filters, the optimistic confirmation tracker and ReplayStage's storage type. The result: 4,096 entries in the first map, 4,096 channel messages and 4,096 entries in ReplayStage's map. An exact repeat adds nothing. A root below the slot keeps every entry, and only a root past the slot removes them.</li>
+      <li><strong>Gossip.</strong> A test in <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/gossip/src/cluster_info.rs"><code>cluster_info.rs</code></a> publishes two rounds of all 32 labels, 64 vote values, from an identity with no stake. Its stake map has 500 entries, the minimum at which gossip enforces stake, and leaves that identity out. Every value passes the signature check, the ingress filter and the push filter, is stored, and comes back from the vote cursor. A pull-response check in the same test confirms stake filtering was on. A longer run accepted 3,200 values from the same identity.</li>
+      <li><strong>Memory.</strong> The state test, run again with more hashes for the same slot, under <a href="https://man7.org/linux/man-pages/man1/time.1.html"><code>time -v</code></a> to record the process's maximum resident memory.</li>
+    </ol>
+
+    <h2>Results</h2>
+    <table>
+      <thead><tr><th>Hashes for one slot</th><th>Test time</th><th>Maximum RSS</th></tr></thead>
+      <tbody>
+        <tr><td>0 (setup only)</td><td></td><td>79,596 KB</td></tr>
+        <tr><td>4,096</td><td>1.49 s</td><td></td></tr>
+        <tr><td>65,536</td><td>18.66 s</td><td>129,936 KB</td></tr>
+        <tr><td>131,072</td><td>36.95 s</td><td></td></tr>
+        <tr><td>524,288</td><td>152.46 s</td><td>442,516 KB</td></tr>
+      </tbody>
+    </table>
+    <figure class="figure fig-anim">
+      <svg class="fig-d" viewBox="0 0 760 300" role="img" aria-labelledby="g4t" font-family="'JetBrains Mono', ui-monospace, monospace">
+      <title id="g4t">Maximum resident memory against number of hashes</title>
+      <rect x="0" y="0" width="760" height="300" fill="#f2f1ed"/>
+      <g class="s" style="--d:0s"><line x1="110" y1="240.0" x2="720" y2="240.0" stroke="#141414" stroke-opacity=".12"/><text x="102" y="244.0" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="end">0</text></g>
+      <g class="s" style="--d:0s"><line x1="110" y1="150.4" x2="720" y2="150.4" stroke="#141414" stroke-opacity=".12"/><text x="102" y="154.4" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="end">200 MiB</text></g>
+      <g class="s" style="--d:0s"><line x1="110" y1="60.80000000000001" x2="720" y2="60.80000000000001" stroke="#141414" stroke-opacity=".12"/><text x="102" y="64.80000000000001" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="end">400 MiB</text></g>
+      <g class="s" style="--d:0s"><text x="110.0" y="260" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="middle">0</text></g>
+      <g class="s" style="--d:0s"><text x="262.5" y="260" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="middle">131k</text></g>
+      <g class="s" style="--d:0s"><text x="415.0" y="260" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="middle">262k</text></g>
+      <g class="s" style="--d:0s"><text x="567.5" y="260" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="middle">393k</text></g>
+      <g class="s" style="--d:0s"><text x="720.0" y="260" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="middle">524k</text></g>
+      <g class="s" style="--d:0s"><text x="720" y="280" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="end">hashes for one slot</text></g>
+      <polyline class="draw" pathLength="1" points="110.0,205.2 186.2,183.2 720.0,46.4" fill="none" stroke="#c1121f" stroke-width="2" style="--d:.4s"/>
+      <g class="s" style="--d:0.40s"><circle cx="110.0" cy="205.17675" r="4" fill="#c1121f"/><text x="120.0" y="227.17675" font-size="12" fill="#141414" text-anchor="start">78 MiB</text></g>
+      <g class="s" style="--d:0.75s"><circle cx="186.25" cy="183.153" r="4" fill="#c1121f"/><text x="178.25" y="173.153" font-size="12" fill="#141414" text-anchor="end">127 MiB</text></g>
+      <g class="s" style="--d:1.10s"><circle cx="720.0" cy="46.399249999999995" r="4" fill="#c1121f"/><text x="710.0" y="36.399249999999995" font-size="12" fill="#141414" text-anchor="end">432 MiB</text></g>
+      </svg>
+      <svg class="fig-m" viewBox="0 0 360 300" role="img" aria-labelledby="g4mt" font-family="'JetBrains Mono', ui-monospace, monospace">
+      <title id="g4mt">Maximum resident memory against number of hashes</title>
+      <rect x="0" y="0" width="360" height="300" fill="#f2f1ed"/>
+      <g class="s" style="--d:0s"><line x1="70" y1="240.0" x2="330" y2="240.0" stroke="#141414" stroke-opacity=".12"/><text x="62" y="244.0" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="end">0</text></g>
+      <g class="s" style="--d:0s"><line x1="70" y1="150.4" x2="330" y2="150.4" stroke="#141414" stroke-opacity=".12"/><text x="62" y="154.4" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="end">200 MiB</text></g>
+      <g class="s" style="--d:0s"><line x1="70" y1="60.80000000000001" x2="330" y2="60.80000000000001" stroke="#141414" stroke-opacity=".12"/><text x="62" y="64.80000000000001" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="end">400 MiB</text></g>
+      <g class="s" style="--d:0s"><text x="70.0" y="260" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="middle">0</text></g>
+      <g class="s" style="--d:0s"><text x="135.0" y="260" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="middle">131k</text></g>
+      <g class="s" style="--d:0s"><text x="200.0" y="260" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="middle">262k</text></g>
+      <g class="s" style="--d:0s"><text x="265.0" y="260" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="middle">393k</text></g>
+      <g class="s" style="--d:0s"><text x="330.0" y="260" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="middle">524k</text></g>
+      <g class="s" style="--d:0s"><text x="330" y="280" font-size="11" fill="#141414" fill-opacity=".5" text-anchor="end">hashes for one slot</text></g>
+      <polyline class="draw" pathLength="1" points="70.0,205.2 102.5,183.2 330.0,46.4" fill="none" stroke="#c1121f" stroke-width="2" style="--d:.4s"/>
+      <g class="s" style="--d:0.40s"><circle cx="70.0" cy="205.17675" r="4" fill="#c1121f"/><text x="80.0" y="227.17675" font-size="12" fill="#141414" text-anchor="start">78 MiB</text></g>
+      <g class="s" style="--d:0.75s"><circle cx="102.5" cy="183.153" r="4" fill="#c1121f"/><text x="94.5" y="173.153" font-size="12" fill="#141414" text-anchor="end">127 MiB</text></g>
+      <g class="s" style="--d:1.10s"><circle cx="330.0" cy="46.399249999999995" r="4" fill="#c1121f"/><text x="320.0" y="36.399249999999995" font-size="12" fill="#141414" text-anchor="end">432 MiB</text></g>
+      </svg>
+      <figcaption>Figure 4: Maximum resident memory of the debug test process. The point at 0 is the setup-only baseline. Growth is close to linear.</figcaption>
+    </figure>
+    <p>Above the setup baseline, 524,288 hashes cost 362,920 KB, about 709 bytes each.<span class="note">These are debug-build test measurements and depend on the allocator. The map sizes asserted by the test are exact; the memory figures show what those entries cost in one build.</span> The test processed about 3,440 hashes per second. Votes arriving at that rate would add about 8.8 GB an hour; at 1,000 a second, about 2.5 GB an hour.</p>
+
+    <h2>Impact</h2>
+    <p>An attacker with a vote account holding the minimum stake could keep announcing new versions of one nonexistent future block. The votes are correctly signed by a legitimate voter, so every validator that receives them treats them as valid. Each new hash costs the receiving validator memory that it keeps until the chosen slot is rooted, up to about four days later. A sustained stream could exhaust a validator's memory and force a restart.</p>
+    <p>The victim does not need RPC enabled. Gossip forwards the values, so many validators can be affected at once.</p>
+
+    <h2 id="status">Status</h2>
+    <p>The vulnerable path no longer exists. <a href="https://www.anza.xyz/blog/alpenglow-a-new-consensus-for-solana">Alpenglow</a> (<a href="https://github.com/solana-foundation/solana-improvement-documents/pull/326">SIMD-0326</a>) replaces TowerBFT, and its votes do not travel through this code.</p>
+    <ul>
+      <li>Once a cluster is fully on Alpenglow, the gossip filter drops <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/gossip/src/crds_data.rs#L89"><code>Vote</code></a> values on receipt: the <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/gossip/src/crds_filter.rs#L64"><code>is_full_alpenglow_epoch</code></a> branch in the <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/gossip/src/crds_filter.rs#L64">filter above</a>.</li>
+      <li><a href="https://github.com/anza-xyz/agave/pull/16460">#16460</a> stopped the vote listener from reading gossip votes. It ships in <a href="https://github.com/anza-xyz/agave/releases/tag/v4.5.0">v4.5.0</a>.</li>
+      <li><a href="https://github.com/anza-xyz/agave/pull/16657">#16657</a> deprecated the gossip <a href="https://github.com/anza-xyz/agave/pull/16657"><code>Vote</code></a> message on the main branch. It is now rejected when decoded.</li>
+    </ul>
+
+    <h2>Recommendations</h2>
+    <ul>
+      <li>Track at most one bank hash per vote account and slot. A second hash from the same vote account is equivocation evidence, not independent confirmation state.</li>
+      <li>Bound the number of hash variants kept per slot, in a way that does not let a low-stake voter evict a high-stake one.</li>
+      <li>Bound the channel between the vote listener and ReplayStage and make its backlog visible in metrics. Safety-relevant messages should not be dropped silently.</li>
+      <li>Apply the same per-voter, per-slot limit in ReplayStage's map, so a regression upstream cannot bring back unbounded growth.</li>
+      <li>Require gossip vote values to be published by a staked identity, or rate-limit per vote account.</li>
+    </ul>
+
+    <h2>Timeline</h2>
+    <table>
+      <thead><tr><th>Date</th><th>Event</th></tr></thead>
+      <tbody>
+        <tr><td>Jul 11, 2026</td><td>Reproduced against <a href="https://github.com/anza-xyz/agave/tree/a748bd4d075b27fb209bce5c7c9d0d3f5609a334"><code>a748bd4</code></a> and reported to <a href="https://www.anza.xyz">Anza</a></td></tr>
+        <tr><td>Oct 6, 2026</td><td><a href="https://github.com/anza-xyz/agave/pull/14861">#14861</a> merged: “alpenglow: activate feature by default”</td></tr>
+        <tr><td>Oct 29, 2026</td><td><a href="https://github.com/anza-xyz/agave/pull/16460">#16460</a> merged: the vote listener stops reading gossip votes</td></tr>
+        <tr><td>Nov 6, 2026</td><td><a href="https://github.com/anza-xyz/agave/pull/16657">#16657</a> merged: the gossip <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/gossip/src/crds_data.rs#L89"><code>Vote</code></a> message is deprecated</td></tr>
+        <tr><td>Dec 8, 2026</td><td>Agave <a href="https://github.com/anza-xyz/agave/releases/tag/v4.5.0">v4.5.0</a> released, including #16460</td></tr>
+        <tr><td>Dec 18, 2026</td><td>This writeup</td></tr>
+      </tbody>
+    </table>
+
+    <h2 data-endnotes>References</h2>
+    <ol>
+      <li>Agave source at <a href="https://github.com/anza-xyz/agave/tree/a748bd4d075b27fb209bce5c7c9d0d3f5609a334"><code>a748bd4</code></a>: <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/gossip/src/crds_filter.rs"><code>gossip/src/crds_filter.rs</code></a>, <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/gossip/src/crds_data.rs"><code>gossip/src/crds_data.rs</code></a>, <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/gossip/src/cluster_info.rs"><code>gossip/src/cluster_info.rs</code></a>, <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/cluster_info_vote_listener.rs"><code>core/src/cluster_info_vote_listener.rs</code></a>, <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/consensus/vote_stake_tracker.rs"><code>core/src/consensus/vote_stake_tracker.rs</code></a>, <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/consensus/latest_validator_votes_for_frozen_banks.rs"><code>core/src/consensus/latest_validator_votes_for_frozen_banks.rs</code></a>, <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/unfrozen_gossip_verified_vote_hashes.rs"><code>core/src/unfrozen_gossip_verified_vote_hashes.rs</code></a>, <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/replay_stage.rs"><code>core/src/replay_stage.rs</code></a>, <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/core/src/validator.rs"><code>core/src/validator.rs</code></a>, <a href="https://github.com/anza-xyz/agave/blob/a748bd4d075b27fb209bce5c7c9d0d3f5609a334/runtime/src/stake_utils.rs"><code>runtime/src/stake_utils.rs</code></a>.</li>
+      <li><a href="https://www.anza.xyz/blog/alpenglow-a-new-consensus-for-solana">Alpenglow: A New Consensus for Solana</a>, Anza, and <a href="https://github.com/solana-foundation/solana-improvement-documents/pull/326">SIMD-0326</a>.</li>
+      <li><a href="https://docs.anza.xyz/implemented-proposals/tower-bft">Tower BFT</a> and <a href="https://docs.anza.xyz/proposals/optimistic-confirmation-and-slashing">optimistic confirmation</a>, Agave docs.</li>
+      <li><a href="https://github.com/anza-xyz/agave/pull/16460">anza-xyz/agave#16460</a>: core: stop ingesting gossip votes into sigverify.</li>
+      <li><a href="https://github.com/anza-xyz/agave/pull/16657">anza-xyz/agave#16657</a>: gossip: fully deprecate Vote messages.</li>
+    </ol>
+
+  </div>
+</article>
+</main>
+
+<script src="../site.js" defer></script>
+<script src="../post.js" defer></script>
+</body>
+</html>
