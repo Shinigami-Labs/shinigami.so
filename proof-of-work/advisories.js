@@ -3,13 +3,13 @@
 //   cve and severity are optional; date can be YYYY-MM when only the month is known
 window.ADVISORIES = [
   {
-    title: 'Agave kept every bank hash a voter gossiped for one slot',
+    title: '$8,500 bug bounty: Agave kept every bank hash a voter gossiped for one slot',
     summary: 'Before Alpenglow, a validator with any stake could gossip votes for one future slot, each with a different bank hash, and every validator kept each hash in two unbounded maps until its root passed that slot. The gossip vote path has since been retired.',
     project: 'anza-xyz/agave', date: '2026-12-18',
     url: 'https://shinigami.so/research/agave-vote-hashes/',
   },
   {
-    title: 'Agave IP echo server accepted unlimited connections',
+    title: '$100,000 bug bounty: Agave IP echo server accepted unlimited connections',
     summary: 'The validator spawned a task for every TCP connection to its IP echo server with no limit, so anyone who could reach the gossip port could make it hold sockets and file descriptors without bound. Fixed in Agave v3.1.11 and v4.0.0-beta.3.',
     project: 'anza-xyz/agave', severity: 'high', date: '2026-12-17',
     url: 'https://shinigami.so/research/agave-ip-echo/',
