@@ -1,6 +1,14 @@
 // Research index, shown newest first. To add a post: write research/<slug>/index.html, then add an entry here.
 window.POSTS = [
   {
+    slug: 'agave-accounts-cache',
+    tag: 'Agave',
+    title: "$20,000 in bug bounty for slowing every Agave validator with chosen addresses",
+    summary: "Agave keyed its accounts write cache with a hasher that reads 8 of an address's 32 bytes. Two families of chosen addresses collide at every possible offset, so one valid block could make every Agave validator replaying it do seconds of extra hash-table work.",
+    date: '2026-12-29',
+    author: 'Shinigami Research',
+  },
+  {
     slug: 'agave-vote-hashes',
     tag: 'Agave',
     title: "$8,500 in bug bounty for voting on a block that doesn't exist",

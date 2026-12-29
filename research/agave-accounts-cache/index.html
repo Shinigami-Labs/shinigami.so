@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>$20,000 in bug bounty for slowing every Agave validator with chosen addresses | Shinigami</title>
+<link rel="icon" href="../../favicon.ico">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Agave keyed its accounts write cache with a hasher that uses 8 of an address's 32 bytes. Two families of chosen addresses collide for every possible offset, so one valid block could make every replaying validator do seconds of extra hash-table work.">
+<link rel="preload" href="/fonts/jacquard24.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/source-serif-4.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../research.css">
+<script src="../transitions.js" defer></script>
+</head>
+<body data-base="../">
+<main>
+<article class="article grid">
+  <h1 class="article-title">$20,000 in bug bounty for slowing every Agave validator with chosen addresses</h1>
+
+  <aside class="article-meta mono">
+    <p><time datetime="2026-12-29">2026-12-29</time></p>
+    <p class="read-time"></p>
+  </aside>
+
+  <div class="article-body">
+    <p><a href="https://github.com/anza-xyz/agave">Agave</a> keeps the accounts written in each slot in an in-memory write cache before flushing them to disk. The cache's hash tables were keyed by account address using <a href="https://docs.rs/solana-address/2.7.0/src/solana_address/hasher.rs.html#11-16"><code>PubkeyHasherBuilder</code></a>, a hasher that takes 8 of the address's 32 bytes as the whole hash. Its own documentation says it should not be used where collisions can be used for denial of service. Account addresses are chosen by whoever sends the transaction.</p>
+    <p>Two families of chosen addresses collide for every offset the hasher can pick. A leader could fill a block with valid, fully paid transactions that write to those addresses, and every Agave validator replaying it would do seconds of extra hash-table work that the cost model never charges for. In a release build, the cache work for one such block, including the later flush to disk, took a median of 2.6 seconds, while the same writes to random addresses took 0.13 seconds.</p>
+    <p>Anza replaced the hasher in <a href="https://github.com/anza-xyz/agave/pull/14520">#14520</a>, shipped in <a href="https://github.com/anza-xyz/agave/releases/tag/v4.3.0">v4.3.0</a>. The report was awarded a $20,000 bug bounty (the value of the SOL in dollar terms at the time the bounty was granted).</p>
+    <p>Shinigami discovered this vulnerability. Shinigami is a purpose-built, high-performance harness for finding vulnerabilities. It does not hand a repository to one model and wait. It runs a self-coordinated swarm: agents are created as the work requires them, split the code between them, write their own prompts for the next step, and pass leads to one another to confirm or discard. It applies state-of-the-art techniques to reach frontier-level performance using open-weight models.</p>
+
+    <h2>The hasher</h2>
+    <p><code>PubkeyHasherBuilder</code> is <a href="https://docs.rs/solana-pubkey/4.3.0/src/solana_pubkey/lib.rs.html#21">a re-export</a> of <code>AddressHasherBuilder</code> from <a href="https://docs.rs/solana-address/2.7.0">solana-address</a>, which Agave pins at <a href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/Cargo.lock#L7205-L7208">2.7.0</a>. Hashing an address returns eight consecutive bytes of it, unchanged:</p>
+<pre data-title="solana-address 2.7.0, hasher.rs" data-href="https://docs.rs/solana-address/2.7.0/src/solana_address/hasher.rs.html#11-42"><code class="language-rust">
+/// A faster, but less collision resistant hasher for addresses.
+///
+/// Specialized hasher that uses a random 8 bytes subslice of the
+/// address as the hash value. Should not be used when collisions
+/// might be used to mount DOS attacks.
+///
+/// Using this results in about 4x faster lookups in a typical hashmap.
+#[derive(Default)]
+pub struct AddressHasher {
+    offset: usize,
+    state: u64,
+}
+
+#[inline]
+fn write(&amp;mut self, bytes: &amp;[u8]) {
+    debug_assert_eq!(
+        bytes.len(),
+        ADDRESS_BYTES,
+        "This hasher is intended to be used with addresses and nothing else"
+    );
+    // This slice/unwrap can never panic since offset is &lt; ADDRESS_BYTES - mem::size_of::&lt;u64&gt;()
+    let chunk: &amp;[u8; mem::size_of::&lt;u64&gt;()] = bytes
+        [self.offset..self.offset + mem::size_of::&lt;u64&gt;()]
+        .try_into()
+        .unwrap();
+    self.state = u64::from_ne_bytes(*chunk);
+}
+</code></pre>
+    <p>The only random part is which eight bytes it reads. Each new builder takes the next offset from a per-thread counter that starts at a random value, so the offset is anywhere from 0 to 24:</p>
+<pre data-title="solana-address 2.7.0, hasher.rs" data-href="https://docs.rs/solana-address/2.7.0/src/solana_address/hasher.rs.html#79-94"><code class="language-rust">
+fn default() -&gt; Self {
+    std::thread_local!(static OFFSET: Cell&lt;usize&gt;  = {
+        let mut rng = rng();
+        Cell::new(rng.random_range(0..ADDRESS_BYTES - mem::size_of::&lt;u64&gt;()))
+    });
+
+    let offset = OFFSET.with(|offset| {
+        let mut next_offset = offset.get() + 1;
+        if next_offset &gt; ADDRESS_BYTES - mem::size_of::&lt;u64&gt;() {
+            next_offset = 0;
+        }
+        offset.set(next_offset);
+        next_offset
+    });
+    AddressHasherBuilder { offset }
+}
+</code></pre>
+    <p>That would be fine if nobody could choose the keys, but on Solana a System transfer can create an account at any unused 32-byte address, and that address never has to sign.</p>
+
+    <h2>Colliding at every offset</h2>
+    <p>An attacker does not need to know the offset, because two families of addresses are enough to cover all 25 of them:</p>
+    <ul>
+      <li><strong>Family A:</strong> every byte <code>0x11</code>, except bytes 30 and 31, which vary.</li>
+      <li><strong>Family B:</strong> every byte <code>0x22</code>, except bytes 0 and 1, which vary.</li>
+    </ul>
+    <p>For offsets 0 to 22, the eight-byte window never reaches bytes 30 and 31, so every A address hashes to the same value. For offsets 2 to 24, the window never reaches bytes 0 and 1, so every B address does. That leaves no offset uncovered, and from 2 to 22 both families collide at once. Two varying bytes give each family 65,536 possible addresses.</p>
+    <figure class="figure fig-anim">
+      <svg class="fig-d" viewBox="0 0 760 254" role="img" aria-labelledby="h1t" font-family="'JetBrains Mono', ui-monospace, monospace">
+      <title id="h1t">Two key families: for every hasher offset, at least one family hashes identically</title>
+      <rect x="0" y="0" width="760" height="254" fill="#f2f1ed"/>
+      <g class="s" style="--d:0s"><text x="69.0" y="34" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">0</text></g><g class="s" style="--d:0s"><text x="213.0" y="34" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">8</text></g><g class="s" style="--d:0s"><text x="357.0" y="34" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">16</text></g><g class="s" style="--d:0s"><text x="501.0" y="34" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">24</text></g><g class="s" style="--d:0s"><text x="627.0" y="34" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">31</text></g>
+      <g class="s" style="--d:.2s"><text x="50" y="60.96" font-size="12" fill="#141414" text-anchor="end">A</text><rect x="60" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="78" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="96" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="114" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="132" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="150" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="168" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="186" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="204" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="222" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="240" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="258" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="276" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="294" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="312" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="330" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="348" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="366" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="384" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="402" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="420" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="438" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="456" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="474" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="492" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="510" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="528" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="546" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="564" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="582" y="48" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="600" y="48" width="18" height="18" fill="#c1121f" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="618" y="48" width="18" height="18" fill="#c1121f" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/></g>
+      <g class="s" style="--d:.2s"><text x="50" y="96.96" font-size="12" fill="#141414" text-anchor="end">B</text><rect x="60" y="84" width="18" height="18" fill="#c1121f" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="78" y="84" width="18" height="18" fill="#c1121f" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="96" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="114" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="132" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="150" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="168" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="186" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="204" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="222" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="240" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="258" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="276" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="294" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="312" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="330" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="348" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="366" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="384" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="402" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="420" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="438" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="456" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="474" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="492" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="510" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="528" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="546" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="564" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="582" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="600" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="618" y="84" width="18" height="18" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/></g>
+      <g class="s" style="--d:.5s"><rect x="60" y="118" width="10" height="10" fill="#c1121f"/><text x="76" y="128" font-size="11" fill="#141414" fill-opacity=".62">the two bytes each family varies; all others fixed</text></g>
+      <rect class="s" style="--d:.8s" x="60" y="42" width="144" height="66" fill="none" stroke="#141414" stroke-width="2"><animate attributeName="x" values="60;78;96;114;132;150;168;186;204;222;240;258;276;294;312;330;348;366;384;402;420;438;456;474;492;474;456;438;420;402;384;366;348;330;312;294;276;258;240;222;204;186;168;150;132;114;96;78" dur="16.80s" calcMode="discrete" begin="indefinite" data-delay="1.2" repeatCount="indefinite"/></rect>
+      <g class="s" style="--d:1s"><text x="60" y="154" font-size="10" fill="#141414" fill-opacity=".5">offset</text></g><g class="s" style="--d:1s"><text x="69.0" y="170" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">0</text></g><g class="s" style="--d:1s"><text x="105.0" y="170" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">2</text></g><g class="s" style="--d:1s"><text x="465.0" y="170" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">22</text></g><g class="s" style="--d:1s"><text x="501.0" y="170" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">24</text></g>
+      <line class="draw" pathLength="1" x1="60" y1="182" x2="474" y2="182" stroke="#141414" stroke-width="8" style="--d:1.4s"/>
+      <g class="s" style="--d:1.8s"><text x="482" y="186" font-size="11" fill="#141414">A collides: offsets 0–22</text></g>
+      <line class="draw" pathLength="1" x1="96" y1="208" x2="510" y2="208" stroke="#141414" stroke-width="8" style="--d:1.9s"/>
+      <g class="s" style="--d:2.3s"><text x="518" y="212" font-size="11" fill="#141414">B collides: offsets 2–24</text></g>
+      <g class="s" style="--d:2.6s"><text x="60" y="238" font-size="12" fill="#c1121f">every offset 0–24 is covered</text></g>
+      </svg>
+      <svg class="fig-m" viewBox="0 0 360 264" role="img" aria-labelledby="h1mt" font-family="'JetBrains Mono', ui-monospace, monospace">
+      <title id="h1mt">Two key families: for every hasher offset, at least one family hashes identically</title>
+      <rect x="0" y="0" width="360" height="264" fill="#f2f1ed"/>
+      <g class="s" style="--d:0s"><text x="34.5" y="34" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">0</text></g><g class="s" style="--d:0s"><text x="106.5" y="34" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">8</text></g><g class="s" style="--d:0s"><text x="178.5" y="34" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">16</text></g><g class="s" style="--d:0s"><text x="250.5" y="34" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">24</text></g><g class="s" style="--d:0s"><text x="313.5" y="34" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">31</text></g>
+      <g class="s" style="--d:.2s"><text x="20" y="54.48" font-size="12" fill="#141414" text-anchor="end">A</text><rect x="30" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="39" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="48" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="57" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="66" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="75" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="84" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="93" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="102" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="111" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="120" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="129" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="138" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="147" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="156" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="165" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="174" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="183" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="192" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="201" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="210" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="219" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="228" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="237" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="246" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="255" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="264" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="273" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="282" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="291" y="48" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="300" y="48" width="9" height="9" fill="#c1121f" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="309" y="48" width="9" height="9" fill="#c1121f" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/></g>
+      <g class="s" style="--d:.2s"><text x="20" y="81.48" font-size="12" fill="#141414" text-anchor="end">B</text><rect x="30" y="75" width="9" height="9" fill="#c1121f" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="39" y="75" width="9" height="9" fill="#c1121f" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="48" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="57" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="66" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="75" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="84" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="93" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="102" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="111" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="120" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="129" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="138" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="147" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="156" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="165" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="174" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="183" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="192" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="201" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="210" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="219" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="228" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="237" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="246" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="255" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="264" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="273" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="282" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="291" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="300" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/><rect x="309" y="75" width="9" height="9" fill="#f2f1ed" fill-opacity="1" stroke="#141414" stroke-opacity=".35"/></g>
+      <g class="s" style="--d:.5s"><rect x="30" y="100" width="10" height="10" fill="#c1121f"/><text x="46" y="110" font-size="11" fill="#141414" fill-opacity=".62">the varying bytes</text></g>
+      <rect class="s" style="--d:.8s" x="30" y="42" width="72" height="48" fill="none" stroke="#141414" stroke-width="2"><animate attributeName="x" values="30;39;48;57;66;75;84;93;102;111;120;129;138;147;156;165;174;183;192;201;210;219;228;237;246;237;228;219;210;201;192;183;174;165;156;147;138;129;120;111;102;93;84;75;66;57;48;39" dur="16.80s" calcMode="discrete" begin="indefinite" data-delay="1.2" repeatCount="indefinite"/></rect>
+      <g class="s" style="--d:1s"><text x="30" y="136" font-size="10" fill="#141414" fill-opacity=".5">offset</text></g><g class="s" style="--d:1s"><text x="34.5" y="152" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">0</text></g><g class="s" style="--d:1s"><text x="52.5" y="152" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">2</text></g><g class="s" style="--d:1s"><text x="232.5" y="152" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">22</text></g><g class="s" style="--d:1s"><text x="250.5" y="152" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">24</text></g>
+      <line class="draw" pathLength="1" x1="30" y1="164" x2="237" y2="164" stroke="#141414" stroke-width="8" style="--d:1.4s"/>
+      <g class="s" style="--d:1.8s"><text x="30" y="182" font-size="11" fill="#141414">A collides: offsets 0–22</text></g>
+      <line class="draw" pathLength="1" x1="48" y1="204" x2="255" y2="204" stroke="#141414" stroke-width="8" style="--d:1.9s"/>
+      <g class="s" style="--d:2.3s"><text x="48" y="222" font-size="11" fill="#141414">B collides: offsets 2–24</text></g>
+      <g class="s" style="--d:2.6s"><text x="30" y="248" font-size="12" fill="#c1121f">every offset 0–24 is covered</text></g>
+      </svg>
+      <figcaption>Figure 1: The outlined window is the eight bytes the hasher reads. Wherever it sits, it misses the varying bytes of at least one family.</figcaption>
+    </figure>
+    <p>Inserting <em>n</em> keys that share a hash into one table costs on the order of <em>n</em><sup>2</sup> comparisons instead of <em>n</em>. Each table gets its own offset, but that does not help, because at least one family collides at every offset.<span class="note">The write cache's tables are <a href="https://docs.rs/dashmap">DashMap</a>s, which also use the hash to pick a shard. Identical hashes put every colliding key in the same shard, behind the same lock.</span></p>
+
+    <h2>Where the keys go</h2>
+    <p>When a transaction succeeds, the <a href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/runtime/src/account_saver.rs#L109-L140">account saver</a> collects every writable account it modified. Those writes then pass through four tables keyed with this hasher.</p>
+    <figure class="figure fig-anim">
+      <svg class="fig-d" viewBox="0 0 760 336" role="img" aria-labelledby="h2t" font-family="'JetBrains Mono', ui-monospace, monospace">
+      <title id="h2t">Path of attacker-chosen account keys through replay into the accounts write cache</title>
+      <rect x="0" y="0" width="760" height="336" fill="#f2f1ed"/>
+      <line class="draw" pathLength="1" x1="240" y1="88" x2="276" y2="88" stroke="#141414" stroke-width="1" style="--d:0.35s"/>
+      <path class="s" d="M278 88 L271 84 L271 92z" fill="#141414" style="--d:0.65s"/>
+      <line class="draw" pathLength="1" x1="480" y1="88" x2="516" y2="88" stroke="#141414" stroke-width="1" style="--d:0.90s"/>
+      <path class="s" d="M518 88 L511 84 L511 92z" fill="#141414" style="--d:1.20s"/>
+      <line class="draw" pathLength="1" x1="620" y1="136" x2="620" y2="186" stroke="#141414" style="--d:1.45s"/>
+      <path class="s" d="M620 188 L616 181 L624 181z" fill="#141414" style="--d:1.75s"/>
+      <line class="draw" pathLength="1" x1="520" y1="238" x2="484" y2="238" stroke="#141414" stroke-width="1" style="--d:2.00s"/>
+      <path class="s" d="M482 238 L489 234 L489 242z" fill="#141414" style="--d:2.30s"/>
+      <line class="draw" pathLength="1" x1="280" y1="238" x2="244" y2="238" stroke="#141414" stroke-width="1" style="--d:2.55s"/>
+      <path class="s" d="M242 238 L249 234 L249 242z" fill="#141414" style="--d:2.85s"/>
+      <g class="s" style="--d:0.00s"><rect x="40" y="40" width="200" height="96" fill="#f2f1ed" stroke="#141414" stroke-width="1"/><text x="56" y="62" font-size="11" fill="#141414" fill-opacity=".5">01</text><text x="56" y="90" font-size="14" fill="#141414">replay a block</text><text x="56" y="114" font-size="12" fill="#141414" fill-opacity=".62">1,170 transactions</text></g>
+      <g class="s" style="--d:0.55s"><rect x="280" y="40" width="200" height="96" fill="#f2f1ed" stroke="#141414" stroke-width="1"/><text x="296" y="62" font-size="11" fill="#141414" fill-opacity=".5">02</text><text x="296" y="90" font-size="14" fill="#141414">account saver</text><text x="296" y="114" font-size="12" fill="#141414" fill-opacity=".62">145,080 credits</text></g>
+      <g class="s" style="--d:1.10s"><rect x="520" y="40" width="200" height="96" fill="#f2f1ed" stroke="#c1121f" stroke-width="1.5"/><text x="536" y="62" font-size="11" fill="#141414" fill-opacity=".5">03</text><text x="536" y="90" font-size="14" fill="#141414">commit dedup set</text><text x="536" y="114" font-size="12" fill="#c1121f">weak hasher</text></g>
+      <g class="s" style="--d:1.65s"><rect x="520" y="190" width="200" height="96" fill="#f2f1ed" stroke="#c1121f" stroke-width="1.5"/><text x="536" y="212" font-size="11" fill="#141414" fill-opacity=".5">04</text><text x="536" y="240" font-size="14" fill="#141414">SlotCache</text><text x="536" y="264" font-size="12" fill="#c1121f">weak hasher</text></g>
+      <g class="s" style="--d:2.20s"><rect x="280" y="190" width="200" height="96" fill="#f2f1ed" stroke="#c1121f" stroke-width="1.5"/><text x="296" y="212" font-size="11" fill="#141414" fill-opacity=".5">05</text><text x="296" y="240" font-size="14" fill="#141414">cache index</text><text x="296" y="264" font-size="12" fill="#c1121f">weak hasher</text></g>
+      <g class="s" style="--d:2.75s"><rect x="40" y="190" width="200" height="96" fill="#f2f1ed" stroke="#c1121f" stroke-width="1.5"/><text x="56" y="212" font-size="11" fill="#141414" fill-opacity=".5">06</text><text x="56" y="240" font-size="14" fill="#141414">root flush</text><text x="56" y="264" font-size="12" fill="#c1121f">dedup + index removal</text></g>
+      <g class="s" style="--d:3.1s"><rect x="40" y="306" width="12" height="12" fill="none" stroke="#c1121f" stroke-width="1.5"/><text x="60" y="317" font-size="12" fill="#c1121f">keyed by the hasher that uses 8 of the 32 bytes</text></g>
+      </svg>
+      <svg class="fig-m" viewBox="0 0 360 554" role="img" aria-labelledby="h2mt" font-family="'JetBrains Mono', ui-monospace, monospace">
+      <title id="h2mt">Path of attacker-chosen account keys through replay into the accounts write cache</title>
+      <rect x="0" y="0" width="360" height="554" fill="#f2f1ed"/>
+      <g class="s" style="--d:0.00s"><rect x="40" y="20" width="280" height="62" fill="#f2f1ed" stroke="#141414" stroke-width="1"/><text x="56" y="46" font-size="14" fill="#141414">01  replay a block</text><text x="56" y="68" font-size="12" fill="#141414" fill-opacity=".62">1,170 transactions</text></g>
+      <line class="draw" pathLength="1" x1="180" y1="85" x2="180" y2="101" stroke="#141414" style="--d:0.35s"/>
+      <path class="s" d="M180 103 L176 96 L184 96z" fill="#141414" style="--d:0.65s"/>
+      <g class="s" style="--d:0.55s"><rect x="40" y="104" width="280" height="62" fill="#f2f1ed" stroke="#141414" stroke-width="1"/><text x="56" y="130" font-size="14" fill="#141414">02  account saver</text><text x="56" y="152" font-size="12" fill="#141414" fill-opacity=".62">145,080 credits</text></g>
+      <line class="draw" pathLength="1" x1="180" y1="169" x2="180" y2="185" stroke="#141414" style="--d:0.90s"/>
+      <path class="s" d="M180 187 L176 180 L184 180z" fill="#141414" style="--d:1.20s"/>
+      <g class="s" style="--d:1.10s"><rect x="40" y="188" width="280" height="62" fill="#f2f1ed" stroke="#c1121f" stroke-width="1.5"/><text x="56" y="214" font-size="14" fill="#141414">03  commit dedup set</text><text x="56" y="236" font-size="12" fill="#c1121f">weak hasher</text></g>
+      <line class="draw" pathLength="1" x1="180" y1="253" x2="180" y2="269" stroke="#141414" style="--d:1.45s"/>
+      <path class="s" d="M180 271 L176 264 L184 264z" fill="#141414" style="--d:1.75s"/>
+      <g class="s" style="--d:1.65s"><rect x="40" y="272" width="280" height="62" fill="#f2f1ed" stroke="#c1121f" stroke-width="1.5"/><text x="56" y="298" font-size="14" fill="#141414">04  SlotCache</text><text x="56" y="320" font-size="12" fill="#c1121f">weak hasher</text></g>
+      <line class="draw" pathLength="1" x1="180" y1="337" x2="180" y2="353" stroke="#141414" style="--d:2.00s"/>
+      <path class="s" d="M180 355 L176 348 L184 348z" fill="#141414" style="--d:2.30s"/>
+      <g class="s" style="--d:2.20s"><rect x="40" y="356" width="280" height="62" fill="#f2f1ed" stroke="#c1121f" stroke-width="1.5"/><text x="56" y="382" font-size="14" fill="#141414">05  cache index</text><text x="56" y="404" font-size="12" fill="#c1121f">weak hasher</text></g>
+      <line class="draw" pathLength="1" x1="180" y1="421" x2="180" y2="437" stroke="#141414" style="--d:2.55s"/>
+      <path class="s" d="M180 439 L176 432 L184 432z" fill="#141414" style="--d:2.85s"/>
+      <g class="s" style="--d:2.75s"><rect x="40" y="440" width="280" height="62" fill="#f2f1ed" stroke="#c1121f" stroke-width="1.5"/><text x="56" y="466" font-size="14" fill="#141414">06  root flush</text><text x="56" y="488" font-size="12" fill="#c1121f">dedup + index removal</text></g>
+      <g class="s" style="--d:3.1s"><rect x="40" y="522" width="12" height="12" fill="none" stroke="#c1121f" stroke-width="1.5"/><text x="60" y="533" font-size="12" fill="#c1121f">weak hasher: 8 of 32 bytes</text></g>
+      </svg>
+      <figcaption>Figure 2: Every write passes through two weak tables at commit, and each new key reaches a third. The flush repeats the work later.</figcaption>
+    </figure>
+    <p>Before writing a batch to the cache, <code>write_accounts_to_cache</code> builds a fresh set of the batch's keys to skip duplicates:</p>
+<pre data-title="accounts_db.rs, write_accounts_to_cache" data-href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/accounts-db/src/accounts_db.rs#L5409-L5443"><code class="language-rust">
+    let len = accounts_and_meta_to_store.len();
+    let mut pubkey_set = HashSet::with_capacity_and_hasher(len, PubkeyHasherBuilder::default());
+    ...
+        accounts_and_meta_to_store.account_default_if_zero_lamport(index, |account| {
+            let pubkey = account.pubkey();
+            let is_duplicate_account = !pubkey_set.insert(*pubkey);
+            ...
+            self.accounts_cache.store(slot, pubkey, account_shared_data);
+</code></pre>
+    <p>Each slot's accounts live in a <code>SlotCache</code>, and an index across all slots records where each key was last written. Both are keyed with the same hasher:</p>
+<pre data-title="accounts_cache.rs" data-href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/accounts-db/src/accounts_cache.rs#L40-L185"><code class="language-rust">
+pub struct SlotCache {
+    cache: DashMap&lt;Pubkey, Arc&lt;CachedAccount&gt;, PubkeyHasherBuilder&gt;,
+    ...
+}
+
+struct AccountsCacheIndex {
+    entries: DashMap&lt;Pubkey, (Slot, u32), PubkeyHasherBuilder&gt;,
+    ...
+}
+</code></pre>
+<pre data-title="accounts_cache.rs, store" data-href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/accounts-db/src/accounts_cache.rs#L304-L310"><code class="language-rust">
+    let (item, is_new_key) = slot_cache.insert(pubkey, account);
+    if is_new_key {
+        // Only update the index when the pubkey is new to this slot. Overwrites within the
+        // same slot (is_new_key = false) cannot update the index because the ref count was
+        // already incremented when the pubkey was first stored in this slot
+        self.index.insert(pubkey, slot);
+    }
+</code></pre>
+    <p>Every write looks its key up in the slot's table. A key's first write in the slot also inserts it into the index.</p>
+    <p>Once a slot is rooted, it can be flushed to disk. <a href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/accounts-db/src/accounts_db.rs#L4389-L4419"><code>select_pubkeys_to_store</code></a> builds another dedup set with the same hasher, and removing the slot from the cache walks every key back through the index:</p>
+<pre data-title="accounts_db.rs, select_pubkeys_to_store" data-href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/accounts-db/src/accounts_db.rs#L4402-L4403"><code class="language-rust">
+    let mut written_accounts =
+        HashSet::with_capacity_and_hasher(dedup_capacity, PubkeyHasherBuilder::default());
+</code></pre>
+<pre data-title="accounts_cache.rs, remove_slot" data-href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/accounts-db/src/accounts_cache.rs#L319-L329"><code class="language-rust">
+/// Removes a slot from the accounts cache and returns the set of pubkeys removed from the index.
+#[must_use]
+pub fn remove_slot(&amp;self, slot: Slot) -&gt; Option&lt;Vec&lt;Pubkey&gt;&gt; {
+    let result = self.cache.remove(&amp;slot).map(|(_, slot_cache)| slot_cache);
+    // If this slot was a root, it has now left the cache, so stop tracking it as unflushed.
+    self.unflushed_roots.write().unwrap().remove(&amp;slot);
+
+    result
+        .as_ref()
+        .map(|slot_cache| self.index.remove(slot_cache.iter().map(|item| *item.key())))
+}
+</code></pre>
+    <p>The accounts background service forces this flush about every <a href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/runtime/src/accounts_background_service.rs#L43-L46">50 seconds</a>.<span class="note">A snapshot can force it sooner. These accounts never count towards the cache size limit that would: the check <a href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/accounts-db/src/accounts_db.rs#L4197-L4201">compares account data bytes</a>, and they hold none.</span></p>
+
+    <h2>Why the block is valid</h2>
+    <p>Agave's <a href="https://github.com/anza-xyz/agave/tree/ab6553293094e59dee7d3e7c928c7fa1023d0684/cost-model">cost model</a> charges a transaction for its signatures, write locks, instruction data, loaded account data and compute. A transaction writing to 124 colliding addresses costs exactly what one writing to 124 random addresses does.</p>
+    <p>The block in the report stays within every limit, using transactions of this shape:</p>
+    <table>
+      <thead><tr><th>Per transaction</th><th></th></tr></thead>
+      <tbody>
+        <tr><td>Format</td><td>v0, one <a href="https://docs.anza.xyz/proposals/versioned-transactions">address lookup table</a>, 503 bytes signed</td></tr>
+        <tr><td>Accounts</td><td>128 locks: payer, compute budget program, attacker program, one funding account and 124 chosen addresses</td></tr>
+        <tr><td>Action</td><td>The attacker's program moves 1 lamport from its funding account to each of the 124 addresses</td></tr>
+        <tr><td>Cost</td><td>85,464 units</td></tr>
+      </tbody>
+    </table>
+    <p>1,170 such transactions cost 99,992,880 units, just under the <a href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/runtime/src/slot_params.rs#L94-L128">100 million unit block limit</a> that has applied on mainnet since <a href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/feature-set/src/lib.rs#L1304-L1306"><code>raise_block_limits_to_100m</code></a> was activated. Together they make 145,080 writes to 23,960 chosen addresses, 11,980 from each family.<span class="note">Each transaction carries an ignored eight-byte nonce in its instruction data, so all 1,170 have distinct signatures and none is dropped as a duplicate. Three payer and funding-account pairs share the work, keeping each shared account at 33,330,960 units, under the 40 million per-account limit.</span></p>
+    <p>The destinations are System accounts the attacker never signs for, but the runtime <a href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/transaction-context/src/instruction_accounts.rs#L119-L140">allows any program</a> to add lamports to a writable account it does not own; only decreases are restricted. This is the core of the attacker's program:</p>
+<pre data-title="collision_credit/src/lib.rs (attacker program, from the report)"><code class="language-rust">
+fn process_instruction(
+    program_id: &amp;Pubkey,
+    accounts: &amp;[AccountInfo],
+    _instruction_data: &amp;[u8],
+) -&gt; ProgramResult {
+    let (funding, destinations) = accounts
+        .split_first()
+        .ok_or(ProgramError::NotEnoughAccountKeys)?;
+    if funding.owner != program_id {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    let new_funding_balance = funding
+        .lamports()
+        .checked_sub(destinations.len() as u64)
+        .ok_or(ProgramError::InsufficientFunds)?;
+    **funding.try_borrow_mut_lamports()? = new_funding_balance;
+    for destination in destinations {
+        let new_balance = destination
+            .lamports()
+            .checked_add(1)
+            .ok_or(ProgramError::InvalidArgument)?;
+        **destination.try_borrow_mut_lamports()? = new_balance;
+    }
+    Ok(())
+}
+</code></pre>
+    <h3>Who can do it, and what it costs</h3>
+    <p>A malicious leader can produce this block deterministically. An ordinary sender can submit the same transactions but cannot make the scheduler include a full block of them. The setup has two main costs:</p>
+    <ul>
+      <li>Creating the 23,960 addresses at the rent-exempt minimum of 890,880 lamports each: about 21.35 SOL, which is effectively lost because nobody is expected to hold the private keys.</li>
+      <li>194 lookup tables of 125 addresses each: about 5.65 SOL in rent, recoverable once the tables are closed.</li>
+    </ul>
+    <p>After setup, each repeat of the block costs base fees and 124 lamports per transaction.</p>
+
+    <h2>Proof of concept</h2>
+    <p>The tests in the report ran against Agave at <a href="https://github.com/anza-xyz/agave/tree/ab6553293094e59dee7d3e7c928c7fa1023d0684"><code>ab65532</code></a>. The first one creates accounts at the family addresses with ordinary System transfers and checks that each of them shows up in the slot's cache. It then sends one transaction from the attacker's program that credits 124 of them, and all 124 end up in the cache without adding a single byte to its size meter.</p>
+    <p>The second test builds the whole block. It creates the 194 lookup tables and runs transactions through Agave's real cost tracker, which accepts 1,170 of them at a total of 99,992,880 units and rejects the next one for going over the block limit. The accepted transactions are executed and committed in a single bank, and then the slot is rooted and flushed. The test does the same with random addresses for comparison. It was a debug build, so we don't quote its timings.</p>
+    <p>The timings below come from a separate release-build test that sends the same number of writes straight through the real cache, index and flush code. It makes 23,960 first writes and 145,080 repeat writes, then roots the slot and forces a flush. We ran it in five fresh processes so that each run got new random offsets, and compared it with the same sequence on random addresses.</p>
+    <p>Generating the colliding addresses takes a few lines. Every byte is set to the family's value, and a counter goes into the two bytes that vary:</p>
+<pre data-title="key construction (from the report's tests)"><code class="language-rust">
+fn collision_key(group: u8, i: u16) -&gt; Pubkey {
+    let mut bytes = [if group == 0 { 0x11 } else { 0x22 }; 32];
+    if group == 0 {
+        bytes[30..32].copy_from_slice(&amp;i.to_ne_bytes());
+    } else {
+        bytes[0..2].copy_from_slice(&amp;i.to_ne_bytes());
+    }
+    Pubkey::from(bytes)
+}
+</code></pre>
+
+    <h2>Results</h2>
+    <p>These are the release-build timings from the five runs, on an AMD Ryzen 7 260:</p>
+    <table>
+      <thead><tr><th>Phase</th><th>Chosen keys, median</th><th>Chosen keys, range</th><th>Random keys, median</th></tr></thead>
+      <tbody>
+        <tr><td>23,960 first writes</td><td>0.765 s</td><td>0.378–0.811 s</td><td>0.010 s</td></tr>
+        <tr><td>145,080 repeat writes</td><td>1.006 s</td><td>0.519–1.035 s</td><td>0.011 s</td></tr>
+        <tr><td>Forced flush and removal</td><td>0.842 s</td><td>0.592–0.898 s</td><td>0.115 s</td></tr>
+        <tr><td>Total</td><td>2.612 s</td><td>1.495–2.728 s</td><td>0.132 s</td></tr>
+      </tbody>
+    </table>
+    <figure class="figure fig-anim">
+      <svg class="fig-d" viewBox="0 0 760 366" role="img" aria-labelledby="h3t" font-family="'JetBrains Mono', ui-monospace, monospace">
+      <title id="h3t">Median release timings, chosen keys against random keys</title>
+      <rect x="0" y="0" width="760" height="366" fill="#f2f1ed"/>
+      <g class="s" style="--d:0s"><line x1="40.0" y1="30" x2="40.0" y2="310" stroke="#141414" stroke-opacity=".1"/><text x="40.0" y="24" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">0 s</text></g>
+      <g class="s" style="--d:0s"><line x1="260.0" y1="30" x2="260.0" y2="310" stroke="#141414" stroke-opacity=".1"/><text x="260.0" y="24" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">1 s</text></g>
+      <g class="s" style="--d:0s"><line x1="480.0" y1="30" x2="480.0" y2="310" stroke="#141414" stroke-opacity=".1"/><text x="480.0" y="24" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">2 s</text></g>
+      <g class="s" style="--d:0s"><line x1="700.0" y1="30" x2="700.0" y2="310" stroke="#141414" stroke-opacity=".1"/><text x="700.0" y="24" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">3 s</text></g>
+      <g class="s" style="--d:2.4s"><line x1="392.0" y1="30" x2="392.0" y2="310" stroke="#c1121f" stroke-dasharray="4 4"/><text x="398.0" y="326" font-size="11" fill="#c1121f">1.6 s: four 400 ms slots</text></g>
+      <g class="s" style="--d:0.30s"><text x="40" y="44" font-size="12" fill="#141414">initial 23,960 stores</text></g>
+      <line class="draw" pathLength="1" x1="40" y1="58" x2="208.3" y2="58" stroke="#c1121f" stroke-width="12" style="--d:0.30s"/><g class="s" style="--d:0.70s"><text x="214.3" y="62" font-size="11" fill="#141414">0.765 s</text></g>
+      <line class="draw" pathLength="1" x1="40" y1="74" x2="42.2" y2="74" stroke="#141414" stroke-width="12" style="--d:0.40s"/><g class="s" style="--d:0.70s"><text x="48.2" y="78" font-size="11" fill="#141414" fill-opacity=".62">0.010 s</text></g>
+      <g class="s" style="--d:0.75s"><text x="40" y="114" font-size="12" fill="#141414">145,080 repeated stores</text></g>
+      <line class="draw" pathLength="1" x1="40" y1="128" x2="261.32000000000005" y2="128" stroke="#c1121f" stroke-width="12" style="--d:0.75s"/><g class="s" style="--d:1.15s"><text x="267.32000000000005" y="132" font-size="11" fill="#141414">1.006 s</text></g>
+      <line class="draw" pathLength="1" x1="40" y1="144" x2="42.42" y2="144" stroke="#141414" stroke-width="12" style="--d:0.85s"/><g class="s" style="--d:1.15s"><text x="48.42" y="148" font-size="11" fill="#141414" fill-opacity=".62">0.011 s</text></g>
+      <g class="s" style="--d:1.20s"><text x="40" y="184" font-size="12" fill="#141414">forced flush and removal</text></g>
+      <line class="draw" pathLength="1" x1="40" y1="198" x2="225.24" y2="198" stroke="#c1121f" stroke-width="12" style="--d:1.20s"/><g class="s" style="--d:1.60s"><text x="231.24" y="202" font-size="11" fill="#141414">0.842 s</text></g>
+      <line class="draw" pathLength="1" x1="40" y1="214" x2="65.3" y2="214" stroke="#141414" stroke-width="12" style="--d:1.30s"/><g class="s" style="--d:1.60s"><text x="71.3" y="218" font-size="11" fill="#141414" fill-opacity=".62">0.115 s</text></g>
+      <g class="s" style="--d:1.65s"><text x="40" y="254" font-size="12" fill="#141414">total</text></g>
+      <line class="draw" pathLength="1" x1="40" y1="268" x2="614.64" y2="268" stroke="#c1121f" stroke-width="12" style="--d:1.65s"/><g class="s" style="--d:2.05s"><text x="620.64" y="272" font-size="11" fill="#141414">2.612 s</text></g>
+      <line class="draw" pathLength="1" x1="40" y1="284" x2="69.04" y2="284" stroke="#141414" stroke-width="12" style="--d:1.75s"/><g class="s" style="--d:2.05s"><text x="75.04" y="288" font-size="11" fill="#141414" fill-opacity=".62">0.132 s</text></g>
+      <g class="s" style="--d:0s"><rect x="40" y="340" width="12" height="10" fill="#c1121f"/><text x="58" y="350" font-size="11" fill="#141414">chosen keys</text><rect x="170" y="340" width="12" height="10" fill="#141414"/><text x="188" y="350" font-size="11" fill="#141414">random keys</text></g>
+      </svg>
+      <svg class="fig-m" viewBox="0 0 360 366" role="img" aria-labelledby="h3mt" font-family="'JetBrains Mono', ui-monospace, monospace">
+      <title id="h3mt">Median release timings, chosen keys against random keys</title>
+      <rect x="0" y="0" width="360" height="366" fill="#f2f1ed"/>
+      <g class="s" style="--d:0s"><line x1="20.0" y1="30" x2="20.0" y2="310" stroke="#141414" stroke-opacity=".1"/><text x="20.0" y="24" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">0 s</text></g>
+      <g class="s" style="--d:0s"><line x1="113.33333333333333" y1="30" x2="113.33333333333333" y2="310" stroke="#141414" stroke-opacity=".1"/><text x="113.33333333333333" y="24" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">1 s</text></g>
+      <g class="s" style="--d:0s"><line x1="206.66666666666666" y1="30" x2="206.66666666666666" y2="310" stroke="#141414" stroke-opacity=".1"/><text x="206.66666666666666" y="24" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">2 s</text></g>
+      <g class="s" style="--d:0s"><line x1="300.0" y1="30" x2="300.0" y2="310" stroke="#141414" stroke-opacity=".1"/><text x="300.0" y="24" font-size="10" fill="#141414" fill-opacity=".5" text-anchor="middle">3 s</text></g>
+      <g class="s" style="--d:2.4s"><line x1="169.33333333333334" y1="30" x2="169.33333333333334" y2="310" stroke="#c1121f" stroke-dasharray="4 4"/><text x="175.33333333333334" y="326" font-size="11" fill="#c1121f">1.6 s: four 400 ms slots</text></g>
+      <g class="s" style="--d:0.30s"><text x="20" y="44" font-size="12" fill="#141414">initial 23,960 stores</text></g>
+      <line class="draw" pathLength="1" x1="20" y1="58" x2="91.4" y2="58" stroke="#c1121f" stroke-width="12" style="--d:0.30s"/><g class="s" style="--d:0.70s"><text x="97.4" y="62" font-size="11" fill="#141414">0.765 s</text></g>
+      <line class="draw" pathLength="1" x1="20" y1="74" x2="22" y2="74" stroke="#141414" stroke-width="12" style="--d:0.40s"/><g class="s" style="--d:0.70s"><text x="28" y="78" font-size="11" fill="#141414" fill-opacity=".62">0.010 s</text></g>
+      <g class="s" style="--d:0.75s"><text x="20" y="114" font-size="12" fill="#141414">145,080 repeated stores</text></g>
+      <line class="draw" pathLength="1" x1="20" y1="128" x2="113.89333333333333" y2="128" stroke="#c1121f" stroke-width="12" style="--d:0.75s"/><g class="s" style="--d:1.15s"><text x="119.89333333333333" y="132" font-size="11" fill="#141414">1.006 s</text></g>
+      <line class="draw" pathLength="1" x1="20" y1="144" x2="22" y2="144" stroke="#141414" stroke-width="12" style="--d:0.85s"/><g class="s" style="--d:1.15s"><text x="28" y="148" font-size="11" fill="#141414" fill-opacity=".62">0.011 s</text></g>
+      <g class="s" style="--d:1.20s"><text x="20" y="184" font-size="12" fill="#141414">forced flush and removal</text></g>
+      <line class="draw" pathLength="1" x1="20" y1="198" x2="98.58666666666666" y2="198" stroke="#c1121f" stroke-width="12" style="--d:1.20s"/><g class="s" style="--d:1.60s"><text x="104.58666666666666" y="202" font-size="11" fill="#141414">0.842 s</text></g>
+      <line class="draw" pathLength="1" x1="20" y1="214" x2="30.733333333333334" y2="214" stroke="#141414" stroke-width="12" style="--d:1.30s"/><g class="s" style="--d:1.60s"><text x="36.733333333333334" y="218" font-size="11" fill="#141414" fill-opacity=".62">0.115 s</text></g>
+      <g class="s" style="--d:1.65s"><text x="20" y="254" font-size="12" fill="#141414">total</text></g>
+      <line class="draw" pathLength="1" x1="20" y1="268" x2="263.78666666666663" y2="268" stroke="#c1121f" stroke-width="12" style="--d:1.65s"/><g class="s" style="--d:2.05s"><text x="269.78666666666663" y="272" font-size="11" fill="#141414">2.612 s</text></g>
+      <line class="draw" pathLength="1" x1="20" y1="284" x2="32.32" y2="284" stroke="#141414" stroke-width="12" style="--d:1.75s"/><g class="s" style="--d:2.05s"><text x="38.32" y="288" font-size="11" fill="#141414" fill-opacity=".62">0.132 s</text></g>
+      <g class="s" style="--d:0s"><rect x="20" y="340" width="12" height="10" fill="#c1121f"/><text x="38" y="350" font-size="11" fill="#141414">chosen keys</text><rect x="130" y="340" width="12" height="10" fill="#141414"/><text x="148" y="350" font-size="11" fill="#141414">random keys</text></g>
+      </svg>
+      <figcaption>Figure 3: Median of five release runs. The total for chosen keys is about 19.8 times the total for random keys.</figcaption>
+    </figure>
+    <p>The runs most likely vary because of the offsets they happened to get, since from 2 to 22 both families collide, while at the four edge offsets only one does.<span class="note">The timed test covers the cache, the index and the flush only. It is not an end-to-end replay time: transaction execution, signature checks and the per-commit dedup set are left out.</span></p>
+
+    <h2>Impact</h2>
+    <p>Every Agave validator that replays the block does the extra commit work during replay, which delays the blocks that follow. In the timed test, that part alone took a median of 1.77 seconds. Once the addresses and lookup tables exist, a malicious leader can repeat the block in any of its slots for little more than ordinary fees.</p>
+
+    <h2>The fix</h2>
+    <p><a href="https://github.com/anza-xyz/agave/pull/14520">#14520</a> replaced <code>PubkeyHasherBuilder</code> with <a href="https://docs.rs/ahash">ahash</a>'s <code>RandomState</code>, a keyed hash over the whole address, in every container above:</p>
+<pre data-title="accounts_cache.rs, #14520" data-href="https://github.com/anza-xyz/agave/commit/6ff9ac84001c4d13029c38848fdbdb833bcde1a2"><code class="language-diff">
+-    cache: DashMap&lt;Pubkey, Arc&lt;CachedAccount&gt;, PubkeyHasherBuilder&gt;,
++    cache: DashMap&lt;Pubkey, Arc&lt;CachedAccount&gt;, ahash::RandomState&gt;,
+...
+-    entries: DashMap&lt;Pubkey, (Slot, u32), PubkeyHasherBuilder&gt;,
++    entries: DashMap&lt;Pubkey, (Slot, u32), ahash::RandomState&gt;,
+</code></pre>
+    <table>
+      <thead><tr><th>Container</th><th>Weak hasher since</th><th>After #14520</th></tr></thead>
+      <tbody>
+        <tr><td><code>SlotCache</code></td><td><a href="https://github.com/anza-xyz/agave/pull/7307">#7307</a>, Aug 2025</td><td><code>ahash::RandomState</code></td></tr>
+        <tr><td>Commit dedup set</td><td><a href="https://github.com/anza-xyz/agave/pull/10358">#10358</a>, Feb 2026</td><td><code>ahash::HashSet</code></td></tr>
+        <tr><td>Cache index</td><td><a href="https://github.com/anza-xyz/agave/pull/10913">#10913</a>, Mar 2026</td><td><code>ahash::RandomState</code></td></tr>
+        <tr><td>Flush dedup sets</td><td><a href="https://github.com/anza-xyz/agave/pull/13116">#13116</a>, Jun 2026</td><td><code>ahash::HashSet</code></td></tr>
+      </tbody>
+    </table>
+    <p>The change was backported to the 4.3 line in <a href="https://github.com/anza-xyz/agave/pull/14747">#14747</a> and first released in <a href="https://github.com/anza-xyz/agave/releases/tag/v4.3.0-beta.3">v4.3.0-beta.3</a>. Stable releases from v3.0.0 to <a href="https://github.com/anza-xyz/agave/releases/tag/v4.2.2">v4.2.2</a> use the old hasher in the write cache.</p>
+
+    <h2>Recommendations</h2>
+    <ul>
+      <li>Run Agave <a href="https://github.com/anza-xyz/agave/releases/tag/v4.3.0">v4.3.0</a> or later.</li>
+      <li>Use a keyed hash over the whole key for any table whose keys come from transactions. Randomising which bytes get read does not protect against chosen keys.</li>
+      <li>Keep the two families as a regression test for inserts, overwrites and removals.</li>
+    </ul>
+
+    <h2>Timeline</h2>
+    <table>
+      <thead><tr><th>Date</th><th>Event</th></tr></thead>
+      <tbody>
+        <tr><td>Aug 10, 2026</td><td>Reported to <a href="https://www.anza.xyz">Anza</a></td></tr>
+        <tr><td>Aug 19, 2026</td><td>Fix merged: <a href="https://github.com/anza-xyz/agave/pull/14520">#14520</a>, <a href="https://github.com/anza-xyz/agave/commit/6ff9ac84001c4d13029c38848fdbdb833bcde1a2"><code>6ff9ac8</code></a></td></tr>
+        <tr><td>Aug 25, 2026</td><td>Backport to v4.3 merged: <a href="https://github.com/anza-xyz/agave/pull/14747">#14747</a></td></tr>
+        <tr><td>Aug 28, 2026</td><td>Agave <a href="https://github.com/anza-xyz/agave/releases/tag/v4.3.0-beta.3">v4.3.0-beta.3</a> released with the fix</td></tr>
+        <tr><td>Sep 18, 2026</td><td>Agave <a href="https://github.com/anza-xyz/agave/releases/tag/v4.3.0">v4.3.0</a> released</td></tr>
+        <tr><td>Dec 29, 2026</td><td>This writeup</td></tr>
+      </tbody>
+    </table>
+
+    <h2 data-endnotes>References</h2>
+    <ol>
+      <li><a href="https://github.com/anza-xyz/agave/pull/14520">anza-xyz/agave#14520</a>: accounts-db: Uses ahash::{HashMap, HashSet}.</li>
+      <li><a href="https://docs.rs/solana-address/2.7.0/src/solana_address/hasher.rs.html">solana-address 2.7.0, <code>hasher.rs</code></a>.</li>
+      <li>Agave source at <a href="https://github.com/anza-xyz/agave/tree/ab6553293094e59dee7d3e7c928c7fa1023d0684"><code>ab65532</code></a>: <a href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/accounts-db/src/accounts_cache.rs"><code>accounts-db/src/accounts_cache.rs</code></a>, <a href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/accounts-db/src/accounts_db.rs"><code>accounts-db/src/accounts_db.rs</code></a>, <a href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/runtime/src/account_saver.rs"><code>runtime/src/account_saver.rs</code></a>, <a href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/runtime/src/accounts_background_service.rs"><code>runtime/src/accounts_background_service.rs</code></a>, <a href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/runtime/src/slot_params.rs"><code>runtime/src/slot_params.rs</code></a>, <a href="https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/transaction-context/src/instruction_accounts.rs"><code>transaction-context/src/instruction_accounts.rs</code></a>.</li>
+    </ol>
+
+  </div>
+</article>
+</main>
+
+<script src="../site.js" defer></script>
+<script src="../post.js" defer></script>
+</body>
+</html>
