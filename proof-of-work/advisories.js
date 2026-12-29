@@ -3,6 +3,12 @@
 //   cve and severity are optional; date can be YYYY-MM when only the month is known
 window.ADVISORIES = [
   {
+    title: '$20,000 bug bounty: Agave hashed account addresses by 8 of their 32 bytes',
+    summary: "The accounts write cache used a hasher that reads only 8 of an address's 32 bytes, so chosen addresses could all collide and one valid block could make every Agave validator replaying it do seconds of extra hash-table work. Fixed in Agave v4.3.0.",
+    project: 'anza-xyz/agave', date: '2026-12-29',
+    url: 'https://shinigami.so/research/agave-accounts-cache/',
+  },
+  {
     title: '$8,500 bug bounty: Agave kept every bank hash a voter gossiped for one slot',
     summary: 'Before Alpenglow, a validator with any stake could gossip votes for one future slot, each with a different bank hash, and every validator kept each hash in two unbounded maps until its root passed that slot. The gossip vote path has since been retired.',
     project: 'anza-xyz/agave', date: '2026-12-18',
