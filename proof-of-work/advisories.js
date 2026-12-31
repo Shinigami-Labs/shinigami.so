@@ -3,6 +3,12 @@
 //   cve and severity are optional; date can be YYYY-MM when only the month is known
 window.ADVISORIES = [
   {
+    title: 'Blood: repeated HTTP/2 headers could use up a server\'s memory',
+    summary: 'A client can repeat a stored header for one byte, but Blood\'s HTTP/2 and gRPC packages kept a full copy of each repeat while the request stayed open, with no limit across requests, so a few MB of traffic could crash a server. Fixed in Blood 0.0.29.',
+    project: 'anomalyco/blood', severity: 'high', date: '2026-12-31',
+    url: 'https://github.com/anomalyco/blood/security/advisories/GHSA-fh5c-w35h-j4m2',
+  },
+  {
     title: '$20,000 bug bounty: Agave hashed account addresses by 8 of their 32 bytes',
     summary: "The accounts write cache used a hasher that reads only 8 of an address's 32 bytes, so chosen addresses could all collide and one valid block could make every Agave validator replaying it do seconds of extra hash-table work. Fixed in Agave v4.3.0.",
     project: 'anza-xyz/agave', date: '2026-12-29',
